@@ -67,7 +67,7 @@ private final class FloatingButtonWindow: UIWindow {
     var passthroughButton: UIButton?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let target = passthroughView, !target.isHidden else {
+        guard isUserInteractionEnabled, let target = passthroughView, !target.isHidden else {
             return nil
         }
         let targetPoint = convert(point, to: target)
@@ -78,6 +78,18 @@ private final class FloatingButtonWindow: UIWindow {
             return nil
         }
         return hit
+    }
+}
+
+private final class InspectorHostingController: UIHostingController<InspectorView> {
+    var onDidDismiss: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil {
+            onDidDismiss?()
+            onDidDismiss = nil
+        }
     }
 }
 
@@ -122,6 +134,22 @@ private final class FloatingButtonViewController: UIViewController {
 
     var floatingView: UIView { containerView }
     var floatingButton: UIButton { orbButton }
+
+    func setSuppressed(_ suppressed: Bool, animated: Bool) {
+        let changes = {
+            self.view.alpha = suppressed ? 0 : 1
+        }
+        guard animated else {
+            changes()
+            return
+        }
+        UIView.animate(
+            withDuration: suppressed ? 0.15 : 0.25,
+            delay: 0,
+            options: [.beginFromCurrentState, .curveEaseInOut],
+            animations: changes
+        )
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -527,8 +555,22 @@ final class InspectorLauncher {
     private var floatingWindow: FloatingButtonWindow?
     private var shakeObserver: NSObjectProtocol?
     private var sceneActivationObserver: NSObjectProtocol?
+    private var isInspectorPresented = false
 
     private init() {}
+
+    private func setInspectorPresented(_ presented: Bool) {
+        isInspectorPresented = presented
+        applyFloatingButtonVisibility(animated: true)
+    }
+
+    private func applyFloatingButtonVisibility(animated: Bool) {
+        guard let window = floatingWindow else {
+            return
+        }
+        window.isUserInteractionEnabled = !isInspectorPresented
+        (window.rootViewController as? FloatingButtonViewController)?.setSuppressed(isInspectorPresented, animated: animated)
+    }
 
     func presentInspector(
         store: NetworkTransactionStore,
@@ -544,7 +586,7 @@ final class InspectorLauncher {
         let savedAppearance = UserDefaults.standard.string(forKey: "com.netscope.appearance")
         let initialStyle: UIUserInterfaceStyle = savedAppearance == "light" ? .light : .dark
 
-        weak var weakHosting: UIHostingController<InspectorView>?
+        weak var weakHosting: InspectorHostingController?
         let rootView = InspectorView(
             store: store,
             ruleStore: ruleStore,
@@ -555,11 +597,15 @@ final class InspectorLauncher {
                 weakHosting?.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             }
         )
-        let hostingController = UIHostingController(rootView: rootView)
+        let hostingController = InspectorHostingController(rootView: rootView)
         weakHosting = hostingController
         hostingController.overrideUserInterfaceStyle = initialStyle
         hostingController.modalPresentationStyle = .pageSheet
+        hostingController.onDidDismiss = { [weak self] in
+            self?.setInspectorPresented(false)
+        }
         presentedController = hostingController
+        setInspectorPresented(true)
         presenter.present(hostingController, animated: true)
     }
 
@@ -615,6 +661,7 @@ final class InspectorLauncher {
     ) {
         if let existing = floatingWindow {
             existing.isHidden = false
+            applyFloatingButtonVisibility(animated: false)
             return
         }
         guard let targetScene = windowScene ?? activeWindowScene() else {
@@ -657,6 +704,7 @@ final class InspectorLauncher {
         window.passthroughButton = controller.floatingButton
         window.isHidden = false
         floatingWindow = window
+        applyFloatingButtonVisibility(animated: false)
     }
 
     func hideFloatingButton() {
