@@ -12,10 +12,15 @@ private struct RuleEditorPresentation: Identifiable {
 
 public struct RulesView: View {
     @ObservedObject private var ruleStore: RuleStore
+    private let preferredScheme: ColorScheme?
     @State private var editorPresentation: RuleEditorPresentation?
 
-    public init(ruleStore: RuleStore = NetScope.shared.ruleStore) {
+    public init(
+        ruleStore: RuleStore = NetScope.shared.ruleStore,
+        preferredScheme: ColorScheme? = nil
+    ) {
         self.ruleStore = ruleStore
+        self.preferredScheme = preferredScheme
     }
 
     public var body: some View {
@@ -95,6 +100,7 @@ public struct RulesView: View {
             ) {
                 editorPresentation = nil
             }
+            .preferredColorScheme(preferredScheme)
         }
     }
 

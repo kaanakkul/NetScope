@@ -303,7 +303,7 @@ public struct InspectorView: View {
     }
 
     private var rulesTabContent: some View {
-        RulesView(ruleStore: ruleStore)
+        RulesView(ruleStore: ruleStore, preferredScheme: currentScheme)
             .navigationTitle("Rules")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
