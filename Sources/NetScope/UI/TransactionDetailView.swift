@@ -23,7 +23,8 @@ private struct DetailRuleSheet: Identifiable {
 // MARK: - Transaction Detail View
 
 public struct TransactionDetailView: View {
-    public let transaction: NetworkTransaction
+    private let initialTransaction: NetworkTransaction
+    @ObservedObject private var store: NetworkTransactionStore
     private let ruleStore: RuleStore
     private let preferredScheme: ColorScheme?
 
@@ -37,12 +38,18 @@ public struct TransactionDetailView: View {
 
     public init(
         transaction: NetworkTransaction,
+        store: NetworkTransactionStore = NetScope.shared.store,
         ruleStore: RuleStore = NetScope.shared.ruleStore,
         preferredScheme: ColorScheme? = nil
     ) {
-        self.transaction = transaction
+        self.initialTransaction = transaction
+        self.store = store
         self.ruleStore = ruleStore
         self.preferredScheme = preferredScheme
+    }
+
+    public var transaction: NetworkTransaction {
+        store.transactions.first { $0.id == initialTransaction.id } ?? initialTransaction
     }
 
     private var curlString: String {
@@ -293,8 +300,10 @@ public struct TransactionDetailView: View {
 
     private var quickActionsRow: some View {
         HStack(spacing: 10) {
-            quickActionButton(title: "Mock", icon: "sparkles", iconColor: .purple) {
-                ruleSheet = DetailRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
+            if transaction.state != .pending {
+                quickActionButton(title: "Mock", icon: "sparkles", iconColor: .purple) {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
+                }
             }
 
             quickActionButton(title: "Replay", icon: "arrow.clockwise", iconColor: .blue) {
@@ -315,10 +324,12 @@ public struct TransactionDetailView: View {
                     Label("Add Delay", systemImage: "tortoise.fill")
                 }
 
-                Button {
-                    ruleSheet = DetailRuleSheet(rule: NetworkRule.rewriteResponseFrom(transaction: transaction))
-                } label: {
-                    Label("Rewrite Response", systemImage: "pencil")
+                if transaction.state != .pending {
+                    Button {
+                        ruleSheet = DetailRuleSheet(rule: NetworkRule.rewriteResponseFrom(transaction: transaction))
+                    } label: {
+                        Label("Rewrite Response", systemImage: "pencil")
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {

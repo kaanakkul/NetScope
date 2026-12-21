@@ -38,6 +38,7 @@ public struct InspectorView: View {
     @State private var selectedStatus: StatusFilter = .all
     @State private var activeRuleSheet: InspectorRuleSheet?
     @State private var toastMessage: String?
+    @State private var isClearRulesConfirmationPresented = false
 
     public init(
         store: NetworkTransactionStore = NetScope.shared.store,
@@ -193,6 +194,7 @@ public struct InspectorView: View {
                             NavigationLink {
                                 TransactionDetailView(
                                     transaction: transaction,
+                                    store: store,
                                     ruleStore: ruleStore,
                                     preferredScheme: currentScheme
                                 )
@@ -220,12 +222,14 @@ public struct InspectorView: View {
                                 }
                                 .tint(.red)
 
-                                Button {
-                                    activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
-                                } label: {
-                                    Label("Mock", systemImage: "sparkles")
+                                if transaction.state != .pending {
+                                    Button {
+                                        activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
+                                    } label: {
+                                        Label("Mock", systemImage: "sparkles")
+                                    }
+                                    .tint(.purple)
                                 }
-                                .tint(.purple)
                             }
                         }
                     }
@@ -260,6 +264,8 @@ public struct InspectorView: View {
 
     private var endpointsTabContent: some View {
         VStack(spacing: 0) {
+            filterBar
+
             if filteredTransactions.isEmpty {
                 emptyState
             } else {
@@ -269,6 +275,7 @@ public struct InspectorView: View {
                             NavigationLink {
                                 EndpointGroupTransactionsView(
                                     group: group,
+                                    store: store,
                                     ruleStore: ruleStore,
                                     preferredScheme: currentScheme
                                 )
@@ -322,13 +329,25 @@ public struct InspectorView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     appearanceToggleButton
                     Button {
-                        ruleStore.deleteAll()
-                        ruleStore.setThrottleProfile(.disabled)
+                        isClearRulesConfirmationPresented = true
                     } label: {
                         Image(systemName: "trash")
                     }
                     .disabled(ruleStore.rules.isEmpty && !ruleStore.throttleProfile.isActive)
                 }
+            }
+            .confirmationDialog(
+                "Delete all rules?",
+                isPresented: $isClearRulesConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Delete All", role: .destructive) {
+                    ruleStore.deleteAll()
+                    ruleStore.setThrottleProfile(.disabled)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("All rules will be removed and the network condition will be reset to Normal.")
             }
     }
 
@@ -559,6 +578,7 @@ public struct InspectorView: View {
 
 private struct EndpointGroupTransactionsView: View {
     let group: EndpointGroup
+    let store: NetworkTransactionStore
     let ruleStore: RuleStore
     let preferredScheme: ColorScheme
 
@@ -569,6 +589,7 @@ private struct EndpointGroupTransactionsView: View {
                     NavigationLink {
                         TransactionDetailView(
                             transaction: transaction,
+                            store: store,
                             ruleStore: ruleStore,
                             preferredScheme: preferredScheme
                         )

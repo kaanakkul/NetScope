@@ -49,10 +49,12 @@ public struct RuleEditorView: View {
     @State private var formatNotice: String?
     @State private var isHostExpanded: Bool
     @State private var isAdvancedExpanded: Bool
+    @State private var isMatchAllConfirmationPresented = false
 
     private static let methodOptions = ["Any", "GET", "POST", "PUT", "PATCH", "DELETE"]
     private static let statusPresets = [200, 201, 400, 401, 404, 500]
     private static let durationPresets: [Double] = [0.5, 1, 2, 5, 10]
+    private static let validStatusRange = 100...599
 
     public init(
         rule: NetworkRule? = nil,
@@ -180,7 +182,7 @@ public struct RuleEditorView: View {
                 Toggle("Enabled", isOn: $isEnabled)
             }
 
-            Section("Match Request") {
+            Section {
                 TextField("Path (e.g. /v1/users)", text: $pathPattern)
                     .disableAutocorrection(true)
                     #if os(iOS)
@@ -208,6 +210,13 @@ public struct RuleEditorView: View {
                         }
                     }
                 }
+            } header: {
+                Text("Match Request")
+            } footer: {
+                if isMatcherEmpty {
+                    Label("No path, host or method set. This rule will apply to every request.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                }
             }
 
             Section("Action") {
@@ -229,9 +238,52 @@ public struct RuleEditorView: View {
                 Button("Cancel", action: onDismiss)
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save", action: saveRule)
+                Button("Save") {
+                    if isMatcherEmpty {
+                        isMatchAllConfirmationPresented = true
+                    } else {
+                        saveRule()
+                    }
+                }
+                .disabled(!isStatusInputValid)
             }
         }
+        .confirmationDialog(
+            "Apply to all requests?",
+            isPresented: $isMatchAllConfirmationPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Save Anyway", role: .destructive, action: saveRule)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This rule has no path, host or method filter, so every captured request will be affected.")
+        }
+    }
+
+    private var isMatcherEmpty: Bool {
+        hostPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && pathPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && methodChoice == "Any"
+    }
+
+    private var isStatusInputValid: Bool {
+        switch actionKind {
+        case .mock:
+            return Self.isValidStatusCode(statusCodeText)
+        case .block:
+            return Self.isValidStatusCode(blockCodeText)
+        case .rewriteResponse:
+            return !overrideStatusEnabled || Self.isValidStatusCode(statusCodeText)
+        case .rewriteRequest, .delay, .timeout:
+            return true
+        }
+    }
+
+    private static func isValidStatusCode(_ text: String) -> Bool {
+        guard let code = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return false
+        }
+        return validStatusRange.contains(code)
     }
 
     @ViewBuilder
@@ -376,15 +428,24 @@ public struct RuleEditorView: View {
     }
 
     private func statusCodeField(title: String, binding: Binding<String>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField(title, text: binding)
-                .multilineTextAlignment(.trailing)
-                #if os(iOS)
-                .keyboardType(.numberPad)
-                #endif
-                .frame(width: 100)
+        let isValid = Self.isValidStatusCode(binding.wrappedValue)
+        return VStack(alignment: .trailing, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                TextField(title, text: binding)
+                    .multilineTextAlignment(.trailing)
+                    .foregroundColor(isValid ? .primary : .red)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .frame(width: 100)
+            }
+            if !isValid {
+                Text("Enter a status code between 100 and 599")
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
         }
     }
 
@@ -470,7 +531,7 @@ public struct RuleEditorView: View {
         let action: RuleAction
         switch actionKind {
         case .mock:
-            let code = Int(statusCodeText) ?? 200
+            let code = Int(statusCodeText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 200
             action = .mock(
                 statusCode: code,
                 headers: headerMap,
@@ -478,7 +539,7 @@ public struct RuleEditorView: View {
                 delaySeconds: delaySeconds
             )
         case .block:
-            let code = Int(blockCodeText) ?? 403
+            let code = Int(blockCodeText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 403
             action = .block(
                 code: code,
                 reason: blockReason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -491,7 +552,7 @@ public struct RuleEditorView: View {
                 delaySeconds: delaySeconds
             )
         case .rewriteResponse:
-            let code = overrideStatusEnabled ? Int(statusCodeText) : nil
+            let code = overrideStatusEnabled ? Int(statusCodeText.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
             action = .rewriteResponse(
                 statusCode: code,
                 headers: headerMap,
