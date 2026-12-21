@@ -11,126 +11,93 @@ public struct TransactionRowView: View {
 
     public var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(accentIndicatorColor)
-                .frame(width: 3)
-                .padding(.vertical, 4)
+            statusColumn
+                .frame(width: 38)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    badgePill(title: transaction.request.method, color: methodColor)
-                    statusBadge
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(transaction.request.path)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
 
                     if transaction.isMocked {
-                        badgePill(title: "MOCK", color: .purple)
+                        miniTag(title: "MOCK")
                     } else if transaction.isModified {
-                        badgePill(title: "MODIFIED", color: .indigo)
+                        miniTag(title: "MOD")
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text(transaction.request.method)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+
+                    if let formattedDuration = transaction.metrics.formattedDuration {
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text(formattedDuration)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Text(formattedTime)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .monospacedDigit()
                 }
-
-                Text(transaction.displayPath)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(2)
-
-                HStack(spacing: 8) {
-                    if !transaction.request.host.isEmpty {
-                        Text(transaction.request.host)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    if let ruleName = transaction.appliedRuleName, !ruleName.isEmpty {
-                        Text(ruleName)
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(.purple)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.purple.opacity(0.12))
-                            .cornerRadius(4)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    if let formattedDuration = transaction.metrics.formattedDuration {
-                        Text(formattedDuration)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-
-                    if let responseSize = transaction.response?.bodySize, responseSize > 0 {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(responseSize), countStyle: .file))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
-    private var statusBadge: some View {
+    private var statusColumn: some View {
         switch transaction.state {
         case .pending:
-            HStack(spacing: 4) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text("Pending")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-            }
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 38, height: 22)
         case .blocked:
-            badgePill(title: "BLOCKED", color: .red)
+            statusPill(title: "BLK", color: .red)
         case .failed:
-            badgePill(title: transaction.didTimeout ? "TIMEOUT" : "FAILED", color: .red)
+            statusPill(title: transaction.didTimeout ? "TMO" : "ERR", color: .red)
         case .completed:
             if let statusCode = transaction.response?.statusCode, statusCode > 0 {
-                Text("\(statusCode)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(statusColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(statusColor.opacity(0.15))
-                    .cornerRadius(4)
-                    .monospacedDigit()
+                statusPill(title: "\(statusCode)", color: statusColor)
+            } else {
+                statusPill(title: "OK", color: .secondary)
             }
         }
     }
 
-    private func badgePill(title: String, color: Color) -> some View {
+    private func statusPill(title: String, color: Color) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
             .foregroundColor(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.15))
-            .cornerRadius(4)
+            .monospacedDigit()
+            .frame(width: 38, height: 22)
+            .background(color.opacity(0.12))
+            .cornerRadius(6)
     }
 
-    private var accentIndicatorColor: Color {
-        switch transaction.state {
-        case .pending:
-            return .secondary
-        case .blocked, .failed:
-            return .red
-        case .completed:
-            if transaction.isMocked {
-                return .purple
-            }
-            return statusColor
-        }
+    private func miniTag(title: String) -> some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.5)
+            )
     }
 
     private var statusColor: Color {
@@ -147,21 +114,6 @@ public struct TransactionRowView: View {
         case .serverError:
             return .red
         case .unknown:
-            return .secondary
-        }
-    }
-
-    private var methodColor: Color {
-        switch transaction.request.method {
-        case "GET":
-            return .blue
-        case "POST":
-            return .green
-        case "PUT", "PATCH":
-            return .orange
-        case "DELETE":
-            return .red
-        default:
             return .secondary
         }
     }

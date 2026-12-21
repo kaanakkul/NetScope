@@ -34,4 +34,17 @@ final class JSONPrettyPrinterTests: XCTestCase {
         XCTAssertEqual(truncated?.isTruncated, true)
         XCTAssertEqual(truncated?.text.count, 10)
     }
+
+    func testHighlightedJSONPreservesCharactersAndHandlesOversizedInput() {
+        let json = "{\n  \"active\" : true,\n  \"count\" : 42,\n  \"name\" : \"NetScope\",\n  \"note\" : null\n}"
+        let highlighted = JSONPrettyPrinter.highlightedJSON(json)
+        XCTAssertEqual(String(highlighted.characters), json)
+
+        let plain = JSONPrettyPrinter.highlightedJSON("not json")
+        XCTAssertEqual(String(plain.characters), "not json")
+
+        let oversized = String(repeating: "x", count: 70_000)
+        let fallback = JSONPrettyPrinter.highlightedJSON(oversized)
+        XCTAssertEqual(String(fallback.characters).count, 70_000)
+    }
 }

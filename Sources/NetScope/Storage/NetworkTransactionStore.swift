@@ -5,12 +5,13 @@ import Combine
 
 public enum StatusFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "All"
+    case errors = "Errors"
+    case mocked = "Mocked"
     case success = "2xx"
     case redirect = "3xx"
     case clientError = "4xx"
     case serverError = "5xx"
     case failed = "Failed"
-    case mocked = "Mocked"
 
     public var id: String { rawValue }
 }
@@ -57,6 +58,7 @@ public final class NetworkTransactionStore: ObservableObject, @unchecked Sendabl
 
     private let lock = NSLock()
     private var buffer: [NetworkTransaction] = []
+    private var wireRequests: [UUID: RequestSnapshot] = [:]
     private var capacity: Int
     private var revision: UInt64 = 0
     @MainActor private var publishedRevision: UInt64 = 0
@@ -70,6 +72,10 @@ public final class NetworkTransactionStore: ObservableObject, @unchecked Sendabl
         lock.lock()
         capacity = max(1, newCapacity)
         if buffer.count > capacity {
+            let overflow = buffer.suffix(buffer.count - capacity)
+            for evicted in overflow {
+                wireRequests.removeValue(forKey: evicted.id)
+            }
             buffer.removeLast(buffer.count - capacity)
             revision &+= 1
             snapshot = (buffer, revision)
@@ -83,11 +89,18 @@ public final class NetworkTransactionStore: ObservableObject, @unchecked Sendabl
         }
     }
 
-    public func recordStart(_ transaction: NetworkTransaction) {
+    public func recordStart(_ transaction: NetworkTransaction, wireRequest: RequestSnapshot? = nil) {
         let snapshot: (items: [NetworkTransaction], revision: UInt64)
         lock.lock()
         buffer.insert(transaction, at: 0)
+        if let wireRequest {
+            wireRequests[transaction.id] = wireRequest
+        }
         if buffer.count > capacity {
+            let overflow = buffer.suffix(buffer.count - capacity)
+            for evicted in overflow {
+                wireRequests.removeValue(forKey: evicted.id)
+            }
             buffer.removeLast(buffer.count - capacity)
         }
         revision &+= 1
@@ -165,11 +178,19 @@ public final class NetworkTransactionStore: ObservableObject, @unchecked Sendabl
         let snapshot: (items: [NetworkTransaction], revision: UInt64)
         lock.lock()
         buffer.removeAll()
+        wireRequests.removeAll()
         revision &+= 1
         snapshot = ([], revision)
         lock.unlock()
 
         publish(snapshot.items, revision: snapshot.revision, event: nil)
+    }
+
+    func wireRequest(for id: UUID) -> RequestSnapshot? {
+        lock.lock()
+        let request = wireRequests[id]
+        lock.unlock()
+        return request
     }
 
     public func allTransactions() -> [NetworkTransaction] {
@@ -211,6 +232,10 @@ public final class NetworkTransactionStore: ObservableObject, @unchecked Sendabl
             switch status {
             case .all:
                 break
+            case .errors:
+                let isFailure = transaction.state == .failed || transaction.state == .blocked
+                let isErrorStatus = (transaction.response?.statusCode ?? 0) >= 400
+                guard isFailure || isErrorStatus else { return false }
             case .success:
                 guard transaction.response?.statusCategory == .success else { return false }
             case .redirect:

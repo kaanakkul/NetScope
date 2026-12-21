@@ -64,33 +64,36 @@ private extension UIWindow {
 
 private final class FloatingButtonWindow: UIWindow {
     var passthroughView: UIView?
+    var passthroughButton: UIButton?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard let target = passthroughView, !target.isHidden else {
             return nil
         }
         let targetPoint = convert(point, to: target)
-        if target.bounds.contains(targetPoint) {
-            return target.hitTest(targetPoint, with: event) ?? target
+        if target.bounds.insetBy(dx: -4, dy: -4).contains(targetPoint) {
+            return target.hitTest(targetPoint, with: event) ?? passthroughButton ?? target
         }
         return nil
     }
 }
 
 private final class FloatingButtonViewController: UIViewController {
-    private static let orbSize: CGFloat = 52
-    private static let edgePadding: CGFloat = 36
+    private static let orbSize: CGFloat = 40
+    private static let edgePadding: CGFloat = 28
     private static let spinnerAnimationKey = "netscope.spinner.rotation"
 
     private let containerView = UIView()
+    private let glassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let orbButton = UIButton(type: .system)
+    private let rulesRingLayer = CAShapeLayer()
     private let spinnerLayer = CAShapeLayer()
     private let badgeLabel = UILabel()
-    private let rulesDot = UIView()
 
     private let store: NetworkTransactionStore
     private let ruleStore: RuleStore
     private let onTap: () -> Void
+    private let onLongPress: (UIView) -> Void
 
     private var cancellables = Set<AnyCancellable>()
     private var panStartCenter: CGPoint = .zero
@@ -100,11 +103,13 @@ private final class FloatingButtonViewController: UIViewController {
     init(
         store: NetworkTransactionStore,
         ruleStore: RuleStore,
-        onTap: @escaping () -> Void
+        onTap: @escaping () -> Void,
+        onLongPress: @escaping (UIView) -> Void
     ) {
         self.store = store
         self.ruleStore = ruleStore
         self.onTap = onTap
+        self.onLongPress = onLongPress
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -113,15 +118,16 @@ private final class FloatingButtonViewController: UIViewController {
     }
 
     var floatingView: UIView { containerView }
+    var floatingButton: UIButton { orbButton }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
         setupOrb()
+        setupRulesRing()
         setupSpinner()
         setupBadge()
-        setupRulesDot()
         positionInitially()
         observeStores()
     }
@@ -134,22 +140,28 @@ private final class FloatingButtonViewController: UIViewController {
     private func setupOrb() {
         containerView.frame = CGRect(x: 0, y: 0, width: Self.orbSize, height: Self.orbSize)
         containerView.backgroundColor = .clear
-        containerView.alpha = 0.88
+        containerView.alpha = 0.9
+        containerView.layer.shadowColor = UIColor.black.cgColor
+        containerView.layer.shadowOpacity = 0.3
+        containerView.layer.shadowRadius = 10
+        containerView.layer.shadowOffset = CGSize(width: 0, height: 4)
 
-        let imageConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        glassView.frame = containerView.bounds
+        glassView.layer.cornerRadius = Self.orbSize / 2
+        glassView.layer.masksToBounds = true
+        glassView.layer.borderWidth = 0.5
+        glassView.layer.borderColor = UIColor.white.withAlphaComponent(0.25).cgColor
+        glassView.isUserInteractionEnabled = false
+        containerView.addSubview(glassView)
+
+        let imageConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         orbButton.setImage(
             UIImage(systemName: "antenna.radiowaves.left.and.right", withConfiguration: imageConfig),
             for: .normal
         )
         orbButton.tintColor = .white
-        orbButton.backgroundColor = .systemBlue
+        orbButton.backgroundColor = .clear
         orbButton.layer.cornerRadius = Self.orbSize / 2
-        orbButton.layer.borderWidth = 0.5
-        orbButton.layer.borderColor = UIColor.white.withAlphaComponent(0.3).cgColor
-        orbButton.layer.shadowColor = UIColor.black.cgColor
-        orbButton.layer.shadowOpacity = 0.28
-        orbButton.layer.shadowRadius = 8
-        orbButton.layer.shadowOffset = CGSize(width: 0, height: 4)
         orbButton.frame = containerView.bounds
 
         orbButton.addTarget(self, action: #selector(handleTouchDown), for: .touchDown)
@@ -159,8 +171,23 @@ private final class FloatingButtonViewController: UIViewController {
         let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         orbButton.addGestureRecognizer(panGesture)
 
+        let longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        longPressGesture.minimumPressDuration = 0.45
+        orbButton.addGestureRecognizer(longPressGesture)
+
         containerView.addSubview(orbButton)
         view.addSubview(containerView)
+    }
+
+    private func setupRulesRing() {
+        let ringBounds = containerView.bounds.insetBy(dx: -1, dy: -1)
+        rulesRingLayer.path = UIBezierPath(ovalIn: ringBounds).cgPath
+        rulesRingLayer.frame = containerView.bounds
+        rulesRingLayer.fillColor = UIColor.clear.cgColor
+        rulesRingLayer.strokeColor = UIColor.systemPurple.cgColor
+        rulesRingLayer.lineWidth = 2
+        rulesRingLayer.opacity = 0
+        containerView.layer.addSublayer(rulesRingLayer)
     }
 
     private func setupSpinner() {
@@ -179,28 +206,17 @@ private final class FloatingButtonViewController: UIViewController {
     }
 
     private func setupBadge() {
-        badgeLabel.font = .systemFont(ofSize: 10, weight: .bold)
+        badgeLabel.font = .systemFont(ofSize: 9, weight: .bold)
         badgeLabel.textColor = .white
         badgeLabel.textAlignment = .center
         badgeLabel.backgroundColor = .systemIndigo
-        badgeLabel.layer.cornerRadius = 9
+        badgeLabel.layer.cornerRadius = 8
         badgeLabel.layer.masksToBounds = true
         badgeLabel.layer.borderWidth = 1
-        badgeLabel.layer.borderColor = UIColor.white.cgColor
+        badgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.9).cgColor
         badgeLabel.isHidden = true
         badgeLabel.isUserInteractionEnabled = false
         containerView.addSubview(badgeLabel)
-    }
-
-    private func setupRulesDot() {
-        rulesDot.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
-        rulesDot.backgroundColor = .systemPurple
-        rulesDot.layer.cornerRadius = 5
-        rulesDot.layer.borderWidth = 1
-        rulesDot.layer.borderColor = UIColor.white.cgColor
-        rulesDot.isHidden = true
-        rulesDot.isUserInteractionEnabled = false
-        containerView.addSubview(rulesDot)
     }
 
     private func observeStores() {
@@ -230,10 +246,25 @@ private final class FloatingButtonViewController: UIViewController {
         Publishers.CombineLatest(ruleStore.$rules, ruleStore.$throttleProfile)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] rules, throttle in
-                let hasActive = throttle.isActive || rules.contains { $0.isEnabled }
-                self?.rulesDot.isHidden = !hasActive
+                self?.updateRulesRing(rules: rules, throttle: throttle)
             }
             .store(in: &cancellables)
+    }
+
+    private func updateRulesRing(rules: [NetworkRule], throttle: NetworkThrottleProfile) {
+        let hasEnabledRules = rules.contains { $0.isEnabled }
+        if throttle == .offline || throttle == .timeout {
+            rulesRingLayer.strokeColor = UIColor.systemRed.cgColor
+            rulesRingLayer.opacity = 1
+        } else if throttle.isActive {
+            rulesRingLayer.strokeColor = UIColor.systemOrange.cgColor
+            rulesRingLayer.opacity = 1
+        } else if hasEnabledRules {
+            rulesRingLayer.strokeColor = UIColor.systemPurple.cgColor
+            rulesRingLayer.opacity = 1
+        } else {
+            rulesRingLayer.opacity = 0
+        }
     }
 
     private func updateBadge(totalCount: Int, errorCount: Int) {
@@ -244,13 +275,13 @@ private final class FloatingButtonViewController: UIViewController {
         badgeLabel.isHidden = false
         badgeLabel.text = totalCount > 99 ? "99+" : "\(totalCount)"
         badgeLabel.backgroundColor = errorCount > 0 ? .systemRed : .systemIndigo
-        let size = badgeLabel.sizeThatFits(CGSize(width: 60, height: 18))
-        let width = max(18, Int(ceil(size.width)) + 10)
+        let size = badgeLabel.sizeThatFits(CGSize(width: 60, height: 16))
+        let width = max(16, Int(ceil(size.width)) + 8)
         badgeLabel.frame = CGRect(
-            x: Self.orbSize - CGFloat(width) + 6,
+            x: Self.orbSize - CGFloat(width) + 5,
             y: -4,
             width: CGFloat(width),
-            height: 18
+            height: 16
         )
     }
 
@@ -274,7 +305,7 @@ private final class FloatingButtonViewController: UIViewController {
             spinnerLayer.removeAnimation(forKey: Self.spinnerAnimationKey)
             if !isDragging {
                 UIView.animate(withDuration: 0.35) {
-                    self.containerView.alpha = 0.88
+                    self.containerView.alpha = 0.9
                 }
             }
         }
@@ -288,7 +319,7 @@ private final class FloatingButtonViewController: UIViewController {
 
         switch event.kind {
         case .started:
-            emitPulseRing(color: .systemBlue)
+            emitPulseRing(color: .systemCyan)
             animateIconPop()
         case .succeeded:
             flashOrbBorder(color: .systemGreen)
@@ -308,17 +339,17 @@ private final class FloatingButtonViewController: UIViewController {
         ring.bounds = containerView.bounds
         ring.fillColor = UIColor.clear.cgColor
         ring.strokeColor = color.cgColor
-        ring.lineWidth = 3
+        ring.lineWidth = 2
         ring.opacity = 0
 
         containerView.layer.insertSublayer(ring, at: 0)
 
         let scale = CABasicAnimation(keyPath: "transform.scale")
         scale.fromValue = 1
-        scale.toValue = 1.7
+        scale.toValue = 1.65
 
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.55
+        fade.fromValue = 0.6
         fade.toValue = 0
 
         let group = CAAnimationGroup()
@@ -355,13 +386,13 @@ private final class FloatingButtonViewController: UIViewController {
     }
 
     private func flashOrbBorder(color: UIColor) {
-        let originalColor = UIColor.white.withAlphaComponent(0.3).cgColor
+        let originalColor = UIColor.white.withAlphaComponent(0.25).cgColor
         let originalWidth: CGFloat = 0.5
-        orbButton.layer.borderColor = color.cgColor
-        orbButton.layer.borderWidth = 2
+        glassView.layer.borderColor = color.cgColor
+        glassView.layer.borderWidth = 2
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.orbButton.layer.borderColor = originalColor
-            self?.orbButton.layer.borderWidth = originalWidth
+            self?.glassView.layer.borderColor = originalColor
+            self?.glassView.layer.borderWidth = originalWidth
         }
     }
 
@@ -370,7 +401,7 @@ private final class FloatingButtonViewController: UIViewController {
         animation.timingFunction = CAMediaTimingFunction(name: .linear)
         animation.duration = 0.28
         animation.values = [-3, 3, -3, 3, -2, 2, 0]
-        orbButton.layer.add(animation, forKey: "netscope.shake")
+        containerView.layer.add(animation, forKey: "netscope.shake")
     }
 
     private func positionInitially() {
@@ -406,7 +437,7 @@ private final class FloatingButtonViewController: UIViewController {
         UIView.animate(withDuration: 0.18) {
             self.containerView.transform = .identity
             if self.store.activeRequestCount == 0 {
-                self.containerView.alpha = 0.88
+                self.containerView.alpha = 0.9
             }
         }
     }
@@ -414,6 +445,16 @@ private final class FloatingButtonViewController: UIViewController {
     @objc private func handleTap() {
         handleTouchUp()
         onTap()
+    }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else {
+            return
+        }
+        handleTouchUp()
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+        onLongPress(containerView)
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -449,7 +490,7 @@ private final class FloatingButtonViewController: UIViewController {
             ) {
                 self.containerView.center = CGPoint(x: targetX, y: targetY)
                 if self.store.activeRequestCount == 0 {
-                    self.containerView.alpha = 0.88
+                    self.containerView.alpha = 0.9
                 }
             }
         default:
@@ -482,13 +523,70 @@ final class InspectorLauncher {
             return
         }
 
-        let rootView = InspectorView(store: store, ruleStore: ruleStore) { [weak self] in
-            self?.dismissInspector()
-        }
+        let savedAppearance = UserDefaults.standard.string(forKey: "com.netscope.appearance")
+        let initialStyle: UIUserInterfaceStyle = savedAppearance == "light" ? .light : .dark
+
+        weak var weakHosting: UIHostingController<InspectorView>?
+        let rootView = InspectorView(
+            store: store,
+            ruleStore: ruleStore,
+            onDismiss: { [weak self] in
+                self?.dismissInspector()
+            },
+            onAppearanceChange: { scheme in
+                weakHosting?.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            }
+        )
         let hostingController = UIHostingController(rootView: rootView)
+        weakHosting = hostingController
+        hostingController.overrideUserInterfaceStyle = initialStyle
         hostingController.modalPresentationStyle = .pageSheet
         presentedController = hostingController
         presenter.present(hostingController, animated: true)
+    }
+
+    func presentQuickMenu(
+        from sourceView: UIView,
+        store: NetworkTransactionStore,
+        ruleStore: RuleStore
+    ) {
+        guard let presenter = topmostViewController(), !(presenter is UIAlertController) else {
+            return
+        }
+
+        let isOffline = ruleStore.currentThrottleProfile() == .offline
+        let alert = UIAlertController(title: "NetScope", message: nil, preferredStyle: .actionSheet)
+
+        alert.addAction(UIAlertAction(title: "Open NetScope", style: .default) { [weak self] _ in
+            self?.presentInspector(store: store, ruleStore: ruleStore)
+        })
+
+        alert.addAction(
+            UIAlertAction(
+                title: isOffline ? "Disable Offline Mode" : "Simulate Offline Mode",
+                style: isOffline ? .default : .destructive
+            ) { _ in
+                ruleStore.setThrottleProfile(isOffline ? .disabled : .offline)
+            }
+        )
+
+        alert.addAction(UIAlertAction(title: "Clear Requests", style: .default) { _ in
+            store.clear()
+        })
+
+        alert.addAction(UIAlertAction(title: "Hide Floating Button", style: .destructive) { [weak self] _ in
+            self?.hideFloatingButton()
+        })
+
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+
+        if let popover = alert.popoverPresentationController {
+            let sourceRect = sourceView.convert(sourceView.bounds, to: presenter.view)
+            popover.sourceView = presenter.view
+            popover.sourceRect = sourceRect
+        }
+
+        presenter.present(alert, animated: true)
     }
 
     func dismissInspector() {
@@ -533,11 +631,19 @@ final class InspectorLauncher {
         window.windowLevel = .statusBar + 1
         window.backgroundColor = .clear
 
-        let controller = FloatingButtonViewController(store: store, ruleStore: ruleStore) { [weak self] in
-            self?.presentInspector(store: store, ruleStore: ruleStore)
-        }
+        let controller = FloatingButtonViewController(
+            store: store,
+            ruleStore: ruleStore,
+            onTap: { [weak self] in
+                self?.presentInspector(store: store, ruleStore: ruleStore)
+            },
+            onLongPress: { [weak self] sourceView in
+                self?.presentQuickMenu(from: sourceView, store: store, ruleStore: ruleStore)
+            }
+        )
         window.rootViewController = controller
         window.passthroughView = controller.floatingView
+        window.passthroughButton = controller.floatingButton
         window.isHidden = false
         floatingWindow = window
     }

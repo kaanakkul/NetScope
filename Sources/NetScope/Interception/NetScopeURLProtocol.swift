@@ -274,7 +274,7 @@ public final class NetScopeURLProtocol: URLProtocol, @unchecked Sendable {
             metrics: TimingMetrics(startDate: now),
             state: .pending
         )
-        NetScope.shared.store.recordStart(transaction)
+        NetScope.shared.store.recordStart(transaction, wireRequest: wireSnapshot)
 
         let ruleEvaluation = RuleEngine.evaluateRequest(wireSnapshot, rules: rules, throttle: throttle)
         var finalAction = ruleEvaluation.action

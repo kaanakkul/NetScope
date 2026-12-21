@@ -91,10 +91,11 @@ public final class NetScope: @unchecked Sendable {
     }
 
     public func replay(_ transaction: NetworkTransaction) {
-        var request = URLRequest(url: transaction.request.url)
-        request.httpMethod = transaction.request.method
-        request.allHTTPHeaderFields = transaction.request.headers
-        request.httpBody = transaction.request.body
+        let sourceRequest = store.wireRequest(for: transaction.id) ?? transaction.request
+        var request = URLRequest(url: sourceRequest.url)
+        request.httpMethod = sourceRequest.method
+        request.allHTTPHeaderFields = sourceRequest.headers
+        request.httpBody = sourceRequest.body
 
         let sessionConfiguration = URLSessionConfiguration.default
         if !configuration.enableAutomaticInterception {

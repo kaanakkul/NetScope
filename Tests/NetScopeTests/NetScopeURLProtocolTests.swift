@@ -255,4 +255,48 @@ final class NetScopeURLProtocolTests: XCTestCase {
         XCTAssertEqual(data, Data("manual".utf8))
         XCTAssertEqual(NetScope.shared.store.allTransactions().count, 1)
     }
+
+    func testReplayUsesOriginalUnredactedHeaders() async throws {
+        NetScope.shared.start(configuration: NetScopeConfiguration(enableAutomaticInterception: true))
+
+        let url = URL(string: "https://api.example.com/v1/account")!
+        let replayExpectation = expectation(description: "replay completed")
+        var observedAuthHeaders: [String?] = []
+
+        StubURLProtocol.handler = { request in
+            observedAuthHeaders.append(request.value(forHTTPHeaderField: "Authorization"))
+            if observedAuthHeaders.count == 2 {
+                replayExpectation.fulfill()
+            }
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data("{\"ok\":true}".utf8))
+        }
+
+        let session = URLSession(configuration: .default)
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: url)
+        request.setValue("Bearer real-secret", forHTTPHeaderField: "Authorization")
+        _ = try await session.data(for: request)
+
+        let captured = try XCTUnwrap(NetScope.shared.store.allTransactions().first)
+        XCTAssertEqual(captured.request.headers["Authorization"], "[REDACTED]")
+
+        NetScope.shared.replay(captured)
+        await fulfillment(of: [replayExpectation], timeout: 3)
+
+        XCTAssertEqual(observedAuthHeaders, ["Bearer real-secret", "Bearer real-secret"])
+
+        let allTransactions = NetScope.shared.store.allTransactions()
+        XCTAssertEqual(allTransactions.count, 2)
+        XCTAssertEqual(allTransactions.first?.request.headers["Authorization"], "[REDACTED]")
+
+        NetScope.shared.clear()
+        XCTAssertNil(NetScope.shared.store.wireRequest(for: captured.id))
+    }
 }

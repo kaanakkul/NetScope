@@ -17,7 +17,10 @@ let package = Package(
     targets: [
         .target(
             name: "NetScope",
-            path: "Sources/NetScope"
+            path: "Sources/NetScope",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .testTarget(
             name: "NetScopeTests",

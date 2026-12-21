@@ -20,10 +20,10 @@ public struct RulesView: View {
 
     public var body: some View {
         List {
-            Section("Network Conditions") {
-                ForEach(NetworkThrottleProfile.allCases) { profile in
-                    throttleRow(profile)
-                }
+            Section {
+                throttleMenuRow
+            } header: {
+                Text("Network Condition")
             }
 
             Section {
@@ -98,38 +98,51 @@ public struct RulesView: View {
         }
     }
 
-    private func throttleRow(_ profile: NetworkThrottleProfile) -> some View {
-        let isSelected = ruleStore.throttleProfile == profile
-        let iconColor = throttleColor(profile)
+    private var throttleMenuRow: some View {
+        let current = ruleStore.throttleProfile
+        let color = throttleColor(current)
 
-        return Button {
-            ruleStore.setThrottleProfile(profile)
+        return Menu {
+            ForEach(NetworkThrottleProfile.allCases) { profile in
+                Button {
+                    ruleStore.setThrottleProfile(profile)
+                } label: {
+                    HStack {
+                        Text("\(profile.displayName) — \(profile.subtitle)")
+                        if current == profile {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: throttleIcon(profile))
+                Image(systemName: throttleIcon(current))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(iconColor)
+                    .foregroundColor(color)
                     .frame(width: 24)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(profile.displayName)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    Text(current.displayName)
+                        .font(.subheadline.weight(.medium))
                         .foregroundColor(.primary)
-                    Text(profile.subtitle)
+                    Text(current.subtitle)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
 
                 Spacer()
 
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(iconColor)
+                HStack(spacing: 4) {
+                    Text("Change")
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
                 }
+                .foregroundColor(color)
             }
             .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
     }
 
     private func ruleRow(_ rule: NetworkRule) -> some View {
@@ -143,7 +156,7 @@ public struct RulesView: View {
                         .foregroundColor(color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(color.opacity(0.15))
+                        .background(color.opacity(0.14))
                         .cornerRadius(4)
 
                     Text(rule.name)

@@ -25,19 +25,24 @@ private struct DetailRuleSheet: Identifiable {
 public struct TransactionDetailView: View {
     public let transaction: NetworkTransaction
     private let ruleStore: RuleStore
+    private let preferredScheme: ColorScheme?
 
     @State private var selectedTab: DetailTab = .overview
     @State private var showPrettyJSON = true
+    @State private var isHeadersExpanded = false
+    @State private var isBodySearchVisible = false
     @State private var bodySearchText = ""
     @State private var copiedIndicator: String?
     @State private var ruleSheet: DetailRuleSheet?
 
     public init(
         transaction: NetworkTransaction,
-        ruleStore: RuleStore = NetScope.shared.ruleStore
+        ruleStore: RuleStore = NetScope.shared.ruleStore,
+        preferredScheme: ColorScheme? = nil
     ) {
         self.transaction = transaction
         self.ruleStore = ruleStore
+        self.preferredScheme = preferredScheme
     }
 
     private var curlString: String {
@@ -126,37 +131,18 @@ public struct TransactionDetailView: View {
             ) {
                 ruleSheet = nil
             }
+            .preferredColorScheme(preferredScheme)
         }
     }
 
     private var overviewContent: some View {
         List {
             Section {
-                heroSummaryCard
+                summaryCard
             }
 
-            Section("Quick Actions") {
+            Section {
                 quickActionsRow
-            }
-
-            Section("Request") {
-                detailRow(title: "URL", value: transaction.request.url.absoluteString, selectable: true)
-                detailRow(title: "Method", value: transaction.request.method)
-                detailRow(title: "State", value: transaction.state.rawValue.capitalized)
-                if let ruleName = transaction.appliedRuleName, !ruleName.isEmpty {
-                    detailRow(title: "Applied Rule", value: ruleName)
-                }
-                if transaction.isMocked {
-                    detailRow(title: "Source", value: "Mocked")
-                } else if transaction.isModified {
-                    detailRow(title: "Source", value: "Modified")
-                }
-                if let statusCode = transaction.response?.statusCode, statusCode > 0 {
-                    detailRow(title: "Status", value: "\(statusCode)")
-                }
-                if let mimeType = transaction.response?.mimeType, !mimeType.isEmpty {
-                    detailRow(title: "MIME Type", value: mimeType)
-                }
             }
 
             if hasTimingMetrics {
@@ -187,11 +173,13 @@ public struct TransactionDetailView: View {
         #endif
     }
 
-    private var heroSummaryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                summaryPill(title: transaction.request.method, color: methodColor)
                 heroStatusPill
+                Text(transaction.request.method)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(methodColor)
 
                 if transaction.isMocked {
                     summaryPill(title: "MOCK", color: .purple)
@@ -216,6 +204,21 @@ public struct TransactionDetailView: View {
                 .onTapGesture {
                     copyToClipboard(transaction.request.url.absoluteString, label: "URL copied")
                 }
+
+            if hasCompactMetadata {
+                VStack(alignment: .leading, spacing: 6) {
+                    if transaction.state != .completed {
+                        metadataPair(label: "State", value: transaction.state.rawValue.capitalized)
+                    }
+                    if let ruleName = transaction.appliedRuleName, !ruleName.isEmpty {
+                        metadataPair(label: "Rule", value: ruleName, valueColor: .purple)
+                    }
+                    if let mimeType = transaction.response?.mimeType, !mimeType.isEmpty {
+                        metadataPair(label: "MIME", value: mimeType)
+                    }
+                }
+                .padding(.top, 2)
+            }
 
             HStack(spacing: 12) {
                 if transaction.request.bodySize > 0 {
@@ -246,6 +249,32 @@ public struct TransactionDetailView: View {
         .padding(.vertical, 4)
     }
 
+    private var hasCompactMetadata: Bool {
+        if transaction.state != .completed {
+            return true
+        }
+        if let ruleName = transaction.appliedRuleName, !ruleName.isEmpty {
+            return true
+        }
+        if let mimeType = transaction.response?.mimeType, !mimeType.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private func metadataPair(label: String, value: String, valueColor: Color = .primary) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(width: 48, alignment: .leading)
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundColor(valueColor)
+                .lineLimit(1)
+        }
+    }
+
     @ViewBuilder
     private var heroStatusPill: some View {
         switch transaction.state {
@@ -263,46 +292,68 @@ public struct TransactionDetailView: View {
     }
 
     private var quickActionsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                quickActionButton(title: "Mock", icon: "sparkles", color: .purple) {
-                    ruleSheet = DetailRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
-                }
-                quickActionButton(title: "Block", icon: "hand.raised.fill", color: .red) {
-                    ruleSheet = DetailRuleSheet(rule: NetworkRule.blockFrom(transaction: transaction))
-                }
-                quickActionButton(title: "Delay", icon: "tortoise.fill", color: .orange) {
-                    ruleSheet = DetailRuleSheet(rule: NetworkRule.delayFrom(transaction: transaction))
-                }
-                quickActionButton(title: "Rewrite", icon: "pencil", color: .indigo) {
-                    ruleSheet = DetailRuleSheet(rule: NetworkRule.rewriteResponseFrom(transaction: transaction))
-                }
-                quickActionButton(title: "Replay", icon: "arrow.clockwise", color: .blue) {
-                    NetScope.shared.replay(transaction)
-                    showToast("Replayed request")
-                }
+        HStack(spacing: 10) {
+            quickActionButton(title: "Mock", icon: "sparkles", iconColor: .purple) {
+                ruleSheet = DetailRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
             }
-            .padding(.vertical, 4)
+
+            quickActionButton(title: "Replay", icon: "arrow.clockwise", iconColor: .blue) {
+                NetScope.shared.replay(transaction)
+                showToast("Replayed request")
+            }
+
+            Menu {
+                Button {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.blockFrom(transaction: transaction))
+                } label: {
+                    Label("Block Endpoint", systemImage: "hand.raised.fill")
+                }
+
+                Button {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.delayFrom(transaction: transaction))
+                } label: {
+                    Label("Add Delay", systemImage: "tortoise.fill")
+                }
+
+                Button {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.rewriteResponseFrom(transaction: transaction))
+                } label: {
+                    Label("Rewrite Response", systemImage: "pencil")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Text("More")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.secondary.opacity(0.10))
+                .cornerRadius(10)
+            }
         }
+        .padding(.vertical, 4)
     }
 
     private func quickActionButton(
         title: String,
         icon: String,
-        color: Color,
+        iconColor: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(color)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(iconColor)
                 Text(title)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(color)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
             }
-            .frame(width: 64, height: 52)
-            .background(color.opacity(0.12))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.secondary.opacity(0.10))
             .cornerRadius(10)
         }
         .buttonStyle(.plain)
@@ -312,16 +363,16 @@ public struct TransactionDetailView: View {
         let total = max(transaction.metrics.duration ?? 0, 0.001)
         return VStack(spacing: 10) {
             if let dns = transaction.metrics.dnsDuration {
-                timingBarRow(label: "DNS", interval: dns, total: total, color: .cyan)
+                timingBarRow(label: "DNS", interval: dns, total: total, color: .secondary)
             }
             if let tls = transaction.metrics.tlsDuration {
-                timingBarRow(label: "TLS", interval: tls, total: total, color: .purple)
+                timingBarRow(label: "TLS", interval: tls, total: total, color: .secondary)
             }
             if let ttfb = transaction.metrics.ttfbDuration {
-                timingBarRow(label: "TTFB", interval: ttfb, total: total, color: .orange)
+                timingBarRow(label: "TTFB", interval: ttfb, total: total, color: .accentColor.opacity(0.7))
             }
             if let duration = transaction.metrics.duration {
-                timingBarRow(label: "Total", interval: duration, total: total, color: .green)
+                timingBarRow(label: "Total", interval: duration, total: total, color: .accentColor)
             }
         }
         .padding(.vertical, 4)
@@ -366,9 +417,19 @@ public struct TransactionDetailView: View {
 
         return List {
             if !sortedHeaders.isEmpty {
-                Section("Headers (\(sortedHeaders.count))") {
-                    ForEach(sortedHeaders, id: \.key) { key, value in
-                        detailRow(title: key, value: value, selectable: true)
+                if formatted != nil {
+                    Section {
+                        DisclosureGroup("Headers (\(sortedHeaders.count))", isExpanded: $isHeadersExpanded) {
+                            ForEach(sortedHeaders, id: \.key) { key, value in
+                                detailRow(title: key, value: value, selectable: true)
+                            }
+                        }
+                    }
+                } else {
+                    Section("Headers (\(sortedHeaders.count))") {
+                        ForEach(sortedHeaders, id: \.key) { key, value in
+                            detailRow(title: key, value: value, selectable: true)
+                        }
                     }
                 }
             }
@@ -382,11 +443,24 @@ public struct TransactionDetailView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
                             if formatted.isPrettyJSON {
-                                Toggle("Pretty JSON", isOn: $showPrettyJSON)
+                                Toggle("Pretty", isOn: $showPrettyJSON)
                                     .font(.caption)
+                                    .fixedSize()
                             }
 
                             Spacer()
+
+                            Button {
+                                if isBodySearchVisible {
+                                    bodySearchText = ""
+                                }
+                                isBodySearchVisible.toggle()
+                            } label: {
+                                Image(systemName: isBodySearchVisible ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                                    .font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundColor(.accentColor)
 
                             Button {
                                 copyToClipboard(fullText, label: "Body copied")
@@ -394,33 +468,37 @@ public struct TransactionDetailView: View {
                                 Label("Copy", systemImage: "doc.on.doc")
                                     .font(.caption)
                             }
+                            .buttonStyle(.plain)
+                            .foregroundColor(.accentColor)
                         }
 
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            TextField("Search in body", text: $bodySearchText)
-                                .font(.caption)
-                                .disableAutocorrection(true)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                            if !bodySearchText.isEmpty {
-                                Button {
-                                    bodySearchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
+                        if isBodySearchVisible {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                TextField("Search in body", text: $bodySearchText)
+                                    .font(.caption)
+                                    .disableAutocorrection(true)
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                                if !bodySearchText.isEmpty {
+                                    Button {
+                                        bodySearchText = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.secondary.opacity(0.12))
+                            .cornerRadius(8)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.secondary.opacity(0.12))
-                        .cornerRadius(8)
 
                         if !trimmedSearch.isEmpty {
                             Text(filteredResult.matchCount == 0 ? "No matching lines" : "\(filteredResult.matchCount) matching lines")
@@ -435,11 +513,21 @@ public struct TransactionDetailView: View {
                         }
 
                         ScrollView(.horizontal, showsIndicators: true) {
-                            Text(trimmedSearch.isEmpty ? fullText : filteredResult.text)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if formatted.isPrettyJSON && showPrettyJSON && trimmedSearch.isEmpty {
+                                Text(JSONPrettyPrinter.highlightedJSON(fullText))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                Text(trimmedSearch.isEmpty ? fullText : filteredResult.text)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
+                        .padding(12)
+                        .background(Color.secondary.opacity(0.08))
+                        .cornerRadius(10)
                     }
                     .padding(.vertical, 4)
                 } else {
@@ -468,12 +556,13 @@ public struct TransactionDetailView: View {
 
     private func summaryPill(title: String, color: Color) -> some View {
         Text(title)
-            .font(.caption2.weight(.semibold))
+            .font(.caption.weight(.semibold))
             .foregroundColor(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(color.opacity(0.15))
+            .background(color.opacity(0.12))
             .cornerRadius(6)
+            .monospacedDigit()
     }
 
     private func emptySectionView(icon: String, title: String) -> some View {

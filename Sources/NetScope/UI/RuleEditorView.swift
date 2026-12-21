@@ -47,6 +47,8 @@ public struct RuleEditorView: View {
     @State private var overrideBodyEnabled: Bool
     @State private var rewriteMethodChoice: String
     @State private var formatNotice: String?
+    @State private var isHostExpanded: Bool
+    @State private var isAdvancedExpanded: Bool
 
     private static let methodOptions = ["Any", "GET", "POST", "PUT", "PATCH", "DELETE"]
     private static let statusPresets = [200, 201, 400, 401, 404, 500]
@@ -64,12 +66,16 @@ public struct RuleEditorView: View {
         self.ruleStore = ruleStore
         self.onDismiss = onDismiss
 
+        let initialHost = rule?.matcher.hostPattern ?? ""
+        let initialMatchMode = rule?.matcher.matchMode ?? .contains
+
         _name = State(initialValue: rule?.name ?? "")
         _isEnabled = State(initialValue: rule?.isEnabled ?? true)
-        _hostPattern = State(initialValue: rule?.matcher.hostPattern ?? "")
+        _hostPattern = State(initialValue: initialHost)
         _pathPattern = State(initialValue: rule?.matcher.pathPattern ?? "")
-        _matchMode = State(initialValue: rule?.matcher.matchMode ?? .contains)
+        _matchMode = State(initialValue: initialMatchMode)
         _methodChoice = State(initialValue: rule?.matcher.method?.uppercased() ?? "Any")
+        _isHostExpanded = State(initialValue: !initialHost.isEmpty || initialMatchMode != .contains)
 
         var initialKind: RuleActionKind = .mock
         var initialStatus = "200"
@@ -82,6 +88,7 @@ public struct RuleEditorView: View {
         var initialBody = ""
         var initialOverrideBody = false
         var initialRewriteMethod = "Any"
+        var expandAdvanced = false
 
         if let action = rule?.action {
             switch action {
@@ -91,6 +98,7 @@ public struct RuleEditorView: View {
                 initialHeaders = headerMap.sorted { $0.key < $1.key }.map { EditableHeader(key: $0.key, value: $0.value) }
                 initialBody = body
                 initialDelay = delay
+                expandAdvanced = delay > 0 || !headerMap.isEmpty
             case .block(let code, let reason):
                 initialKind = .block
                 initialBlockCode = "\(code)"
@@ -106,6 +114,7 @@ public struct RuleEditorView: View {
                     initialRewriteMethod = method.uppercased()
                 }
                 initialDelay = delay
+                expandAdvanced = delay > 0 || !headerMap.isEmpty
             case .rewriteResponse(let statusCode, let headerMap, let body, let delay):
                 initialKind = .rewriteResponse
                 if let statusCode {
@@ -118,6 +127,7 @@ public struct RuleEditorView: View {
                     initialOverrideBody = true
                 }
                 initialDelay = delay
+                expandAdvanced = delay > 0 || !headerMap.isEmpty
             case .delay(let seconds):
                 initialKind = .delay
                 initialDelay = seconds
@@ -141,6 +151,7 @@ public struct RuleEditorView: View {
         _bodyText = State(initialValue: initialBody)
         _overrideBodyEnabled = State(initialValue: initialOverrideBody)
         _rewriteMethodChoice = State(initialValue: initialRewriteMethod)
+        _isAdvancedExpanded = State(initialValue: expandAdvanced)
     }
 
     public var body: some View {
@@ -170,19 +181,6 @@ public struct RuleEditorView: View {
             }
 
             Section("Match Request") {
-                Picker("Method", selection: $methodChoice) {
-                    ForEach(Self.methodOptions, id: \.self) { option in
-                        Text(option).tag(option)
-                    }
-                }
-
-                TextField("Host (e.g. api.example.com)", text: $hostPattern)
-                    .disableAutocorrection(true)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    #endif
-
                 TextField("Path (e.g. /v1/users)", text: $pathPattern)
                     .disableAutocorrection(true)
                     #if os(iOS)
@@ -190,9 +188,24 @@ public struct RuleEditorView: View {
                     .keyboardType(.URL)
                     #endif
 
-                Picker("Path Match", selection: $matchMode) {
-                    ForEach(RuleMatchMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                Picker("Method", selection: $methodChoice) {
+                    ForEach(Self.methodOptions, id: \.self) { option in
+                        Text(option).tag(option)
+                    }
+                }
+
+                DisclosureGroup("Host & Match Mode", isExpanded: $isHostExpanded) {
+                    TextField("Host (e.g. api.example.com)", text: $hostPattern)
+                        .disableAutocorrection(true)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+
+                    Picker("Path Match", selection: $matchMode) {
+                        ForEach(RuleMatchMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
                     }
                 }
             }
@@ -228,10 +241,9 @@ public struct RuleEditorView: View {
             Section("Mock Response") {
                 statusPresetRow
                 statusCodeField(title: "Status Code", binding: $statusCodeText)
-                delayControl(label: "Response Delay", value: $delaySeconds, maxValue: 10)
             }
-            headersSection
             bodyEditorSection(title: "Response Body")
+            advancedSection(includeDelayLabel: "Response Delay")
 
         case .block:
             Section("Block Settings") {
@@ -246,15 +258,12 @@ public struct RuleEditorView: View {
                         Text(option).tag(option)
                     }
                 }
-                delayControl(label: "Add Delay", value: $delaySeconds, maxValue: 10)
-            }
-            headersSection
-            Section("Request Body") {
                 Toggle("Override Body", isOn: $overrideBodyEnabled)
                 if overrideBodyEnabled {
                     bodyEditorContent
                 }
             }
+            advancedSection(includeDelayLabel: "Add Delay")
 
         case .rewriteResponse:
             Section("Response Rewrite") {
@@ -263,15 +272,12 @@ public struct RuleEditorView: View {
                     statusPresetRow
                     statusCodeField(title: "Status Code", binding: $statusCodeText)
                 }
-                delayControl(label: "Add Delay", value: $delaySeconds, maxValue: 10)
-            }
-            headersSection
-            Section("Response Body") {
                 Toggle("Override Body", isOn: $overrideBodyEnabled)
                 if overrideBodyEnabled {
                     bodyEditorContent
                 }
             }
+            advancedSection(includeDelayLabel: "Add Delay")
 
         case .delay:
             Section("Delay Duration") {
@@ -283,6 +289,42 @@ public struct RuleEditorView: View {
             Section("Timeout Duration") {
                 durationPresetRow(target: $timeoutSeconds)
                 delayControl(label: "Timeout After", value: $timeoutSeconds, maxValue: 15)
+            }
+        }
+    }
+
+    private func advancedSection(includeDelayLabel: String) -> some View {
+        Section {
+            DisclosureGroup("Advanced (Headers & Delay)", isExpanded: $isAdvancedExpanded) {
+                delayControl(label: includeDelayLabel, value: $delaySeconds, maxValue: 10)
+
+                ForEach($headers) { $header in
+                    HStack(spacing: 8) {
+                        TextField("Key", text: $header.key)
+                            .disableAutocorrection(true)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                        TextField("Value", text: $header.value)
+                            .disableAutocorrection(true)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                        Button {
+                            headers.removeAll { $0.id == header.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundColor(.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Button {
+                    headers.append(EditableHeader(key: "", value: ""))
+                } label: {
+                    Label("Add Header", systemImage: "plus.circle")
+                }
             }
         }
     }
@@ -300,7 +342,7 @@ public struct RuleEditorView: View {
                             .foregroundColor(isSelected ? .white : .primary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
+                            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
                             .cornerRadius(8)
                     }
                     .buttonStyle(.plain)
@@ -323,7 +365,7 @@ public struct RuleEditorView: View {
                             .foregroundColor(isSelected ? .white : .primary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
+                            .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
                             .cornerRadius(8)
                     }
                     .buttonStyle(.plain)
@@ -357,38 +399,6 @@ public struct RuleEditorView: View {
                     .monospacedDigit()
             }
             Slider(value: value, in: 0...maxValue, step: 0.5)
-        }
-    }
-
-    private var headersSection: some View {
-        Section("Headers") {
-            ForEach($headers) { $header in
-                HStack(spacing: 8) {
-                    TextField("Key", text: $header.key)
-                        .disableAutocorrection(true)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                    TextField("Value", text: $header.value)
-                        .disableAutocorrection(true)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                    Button {
-                        headers.removeAll { $0.id == header.id }
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .foregroundColor(.red)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Button {
-                headers.append(EditableHeader(key: "", value: ""))
-            } label: {
-                Label("Add Header", systemImage: "plus.circle")
-            }
         }
     }
 
@@ -437,13 +447,10 @@ public struct RuleEditorView: View {
 
     private func saveRule() {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallbackName: String
         let trimmedPath = pathPattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedPath.isEmpty {
-            fallbackName = "\(actionKind.rawValue) \(trimmedPath)"
-        } else {
-            fallbackName = "\(actionKind.rawValue) Rule"
-        }
+        let fallbackName = trimmedPath.isEmpty
+            ? "\(actionKind.rawValue) Rule"
+            : "\(actionKind.rawValue) \(trimmedPath)"
 
         let matcher = RuleMatcher(
             hostPattern: hostPattern.trimmingCharacters(in: .whitespacesAndNewlines),

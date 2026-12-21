@@ -76,6 +76,7 @@ final class NetworkTransactionStoreTests: XCTestCase {
         XCTAssertEqual(store.allTransactions().count, 100)
         XCTAssertEqual(store.filteredTransactions(method: .get).count, 50)
         XCTAssertEqual(store.filteredTransactions(status: .clientError).count, 50)
+        XCTAssertEqual(store.filteredTransactions(status: .errors).count, 50)
         XCTAssertEqual(store.filteredTransactions(searchText: "resource/42").count, 1)
     }
 }

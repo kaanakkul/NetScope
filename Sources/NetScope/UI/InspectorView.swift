@@ -5,14 +5,17 @@ import UIKit
 import AppKit
 #endif
 
-// MARK: - Display Mode
+// MARK: - Tab & Appearance
 
-private enum InspectorMode: String, CaseIterable, Identifiable {
-    case requests = "Requests"
-    case endpoints = "Endpoints"
-    case rules = "Rules"
+private enum InspectorTab: Hashable {
+    case requests
+    case endpoints
+    case rules
+}
 
-    var id: String { rawValue }
+private enum InspectorAppearance: String {
+    case dark
+    case light
 }
 
 private struct InspectorRuleSheet: Identifiable {
@@ -26,8 +29,10 @@ public struct InspectorView: View {
     @ObservedObject private var store: NetworkTransactionStore
     @ObservedObject private var ruleStore: RuleStore
     private let onDismiss: (() -> Void)?
+    private let onAppearanceChange: ((ColorScheme) -> Void)?
 
-    @State private var mode: InspectorMode = .requests
+    @AppStorage("com.netscope.appearance") private var appearanceRaw: String = InspectorAppearance.dark.rawValue
+    @State private var selectedTab: InspectorTab = .requests
     @State private var searchText = ""
     @State private var selectedMethod: MethodFilter = .all
     @State private var selectedStatus: StatusFilter = .all
@@ -37,11 +42,17 @@ public struct InspectorView: View {
     public init(
         store: NetworkTransactionStore = NetScope.shared.store,
         ruleStore: RuleStore = NetScope.shared.ruleStore,
-        onDismiss: (() -> Void)? = nil
+        onDismiss: (() -> Void)? = nil,
+        onAppearanceChange: ((ColorScheme) -> Void)? = nil
     ) {
         self.store = store
         self.ruleStore = ruleStore
         self.onDismiss = onDismiss
+        self.onAppearanceChange = onAppearanceChange
+    }
+
+    private var currentScheme: ColorScheme {
+        appearanceRaw == InspectorAppearance.light.rawValue ? .light : .dark
     }
 
     private var filteredTransactions: [NetworkTransaction] {
@@ -61,72 +72,170 @@ public struct InspectorView: View {
         ruleStore.rules.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) }
     }
 
-    private var activeRulesSummaryText: String {
+    private var activeRulesBadgeCount: Int {
+        activeRulesCount + (ruleStore.throttleProfile.isActive ? 1 : 0)
+    }
+
+    private var hasActiveOverrides: Bool {
+        activeRulesBadgeCount > 0
+    }
+
+    private var hasGranularFilter: Bool {
+        if selectedMethod != .all {
+            return true
+        }
+        switch selectedStatus {
+        case .all, .errors, .mocked:
+            return false
+        case .success, .redirect, .clientError, .serverError, .failed:
+            return true
+        }
+    }
+
+    private var activeOverridesText: String {
         if ruleStore.throttleProfile.isActive && activeRulesCount > 0 {
-            return "\(activeRulesCount) rules · \(ruleStore.throttleProfile.displayName)"
+            return "\(ruleStore.throttleProfile.displayName) · \(activeRulesCount) rules active"
         }
         if ruleStore.throttleProfile.isActive {
-            return ruleStore.throttleProfile.displayName
+            return "\(ruleStore.throttleProfile.displayName) active"
         }
-        return "\(activeRulesCount) rules"
+        return activeRulesCount == 1 ? "1 rule active" : "\(activeRulesCount) rules active"
+    }
+
+    private var activeOverridesColor: Color {
+        if ruleStore.throttleProfile == .offline || ruleStore.throttleProfile == .timeout {
+            return .red
+        }
+        return .purple
     }
 
     public var body: some View {
+        TabView(selection: $selectedTab) {
+            navigationContainer {
+                requestsTabContent
+            }
+            .tabItem {
+                Label("Requests", systemImage: "arrow.up.arrow.down.circle")
+            }
+            .tag(InspectorTab.requests)
+
+            navigationContainer {
+                endpointsTabContent
+            }
+            .tabItem {
+                Label("Endpoints", systemImage: "square.stack.3d.up")
+            }
+            .tag(InspectorTab.endpoints)
+
+            navigationContainer {
+                rulesTabContent
+            }
+            .tabItem {
+                Label("Rules", systemImage: "slider.horizontal.3")
+            }
+            .badge(activeRulesBadgeCount)
+            .tag(InspectorTab.rules)
+        }
+        .preferredColorScheme(currentScheme)
+        .onAppear {
+            onAppearanceChange?(currentScheme)
+        }
+        .sheet(item: $activeRuleSheet) { sheet in
+            RuleEditorView(
+                rule: sheet.rule,
+                isEditingExisting: false,
+                ruleStore: ruleStore
+            ) {
+                activeRuleSheet = nil
+            }
+            .preferredColorScheme(currentScheme)
+        }
+    }
+
+    @ViewBuilder
+    private func navigationContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if #available(iOS 16.0, macOS 13.0, *) {
             NavigationStack {
-                inspectorBody
+                content()
             }
         } else {
             #if os(iOS)
             NavigationView {
-                inspectorBody
+                content()
             }
             .navigationViewStyle(.stack)
             #else
             NavigationView {
-                inspectorBody
+                content()
             }
             #endif
         }
     }
 
-    private var inspectorBody: some View {
+    private var requestsTabContent: some View {
         VStack(spacing: 0) {
-            Picker("View Mode", selection: $mode) {
-                ForEach(InspectorMode.allCases) { item in
-                    Text(item.rawValue).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-
             if let toastMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                    Text(toastMessage)
-                        .font(.caption.weight(.semibold))
+                toastBanner(toastMessage)
+            }
+
+            if hasActiveOverrides {
+                activeOverrideBanner
+            }
+
+            filterBar
+
+            if filteredTransactions.isEmpty {
+                emptyState
+            } else {
+                List {
+                    Section("Requests (\(filteredTransactions.count))") {
+                        ForEach(filteredTransactions) { transaction in
+                            NavigationLink {
+                                TransactionDetailView(
+                                    transaction: transaction,
+                                    ruleStore: ruleStore,
+                                    preferredScheme: currentScheme
+                                )
+                            } label: {
+                                TransactionRowView(transaction: transaction)
+                            }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    let curl = CURLBuilder.build(
+                                        from: transaction,
+                                        redactedHeaders: NetScope.shared.configuration.redactedHeaderNames
+                                    )
+                                    copyToClipboard(curl, label: "cURL copied")
+                                } label: {
+                                    Label("cURL", systemImage: "terminal")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button {
+                                    activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.blockFrom(transaction: transaction))
+                                } label: {
+                                    Label("Block", systemImage: "hand.raised.fill")
+                                }
+                                .tint(.red)
+
+                                Button {
+                                    activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
+                                } label: {
+                                    Label("Mock", systemImage: "sparkles")
+                                }
+                                .tint(.purple)
+                            }
+                        }
+                    }
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.green)
-                .cornerRadius(16)
-                .padding(.bottom, 8)
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
             }
-
-            if mode == .requests {
-                liveStatusStrip
-                filterBar
-            } else if mode == .endpoints {
-                filterBar
-            }
-
-            content
         }
-        .navigationTitle("NetScope")
+        .navigationTitle("Requests")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -137,103 +246,163 @@ public struct InspectorView: View {
                     Button("Close", action: onDismiss)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                appearanceToggleButton
                 Button {
-                    if mode == .rules {
-                        ruleStore.deleteAll()
-                        ruleStore.setThrottleProfile(.disabled)
-                    } else {
-                        store.clear()
-                    }
+                    store.clear()
                 } label: {
                     Image(systemName: "trash")
                 }
-                .disabled(mode == .rules ? (ruleStore.rules.isEmpty && !ruleStore.throttleProfile.isActive) : store.transactions.isEmpty)
-            }
-        }
-        .sheet(item: $activeRuleSheet) { sheet in
-            RuleEditorView(
-                rule: sheet.rule,
-                isEditingExisting: false,
-                ruleStore: ruleStore
-            ) {
-                activeRuleSheet = nil
+                .disabled(store.transactions.isEmpty)
             }
         }
     }
 
-    private var liveStatusStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private var endpointsTabContent: some View {
+        VStack(spacing: 0) {
+            if filteredTransactions.isEmpty {
+                emptyState
+            } else {
+                List {
+                    Section("Endpoints (\(endpointGroups.count))") {
+                        ForEach(endpointGroups) { group in
+                            NavigationLink {
+                                EndpointGroupTransactionsView(
+                                    group: group,
+                                    ruleStore: ruleStore,
+                                    preferredScheme: currentScheme
+                                )
+                            } label: {
+                                endpointGroupRow(group)
+                            }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        }
+                    }
+                }
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
+            }
+        }
+        .navigationTitle("Endpoints")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .searchable(text: $searchText, prompt: "URL, method, status")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                if let onDismiss {
+                    Button("Close", action: onDismiss)
+                }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                appearanceToggleButton
+                Button {
+                    store.clear()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(store.transactions.isEmpty)
+            }
+        }
+    }
+
+    private var rulesTabContent: some View {
+        RulesView(ruleStore: ruleStore)
+            .navigationTitle("Rules")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if let onDismiss {
+                        Button("Close", action: onDismiss)
+                    }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    appearanceToggleButton
+                    Button {
+                        ruleStore.deleteAll()
+                        ruleStore.setThrottleProfile(.disabled)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(ruleStore.rules.isEmpty && !ruleStore.throttleProfile.isActive)
+                }
+            }
+    }
+
+    private var appearanceToggleButton: some View {
+        Button {
+            let next: InspectorAppearance = currentScheme == .dark ? .light : .dark
+            appearanceRaw = next.rawValue
+            onAppearanceChange?(next == .dark ? .dark : .light)
+        } label: {
+            Image(systemName: currentScheme == .dark ? "sun.max" : "moon")
+        }
+    }
+
+    private var activeOverrideBanner: some View {
+        Button {
+            selectedTab = .rules
+        } label: {
             HStack(spacing: 8) {
-                statusStripPill(
-                    title: "\(store.totalRequestCount) total",
-                    icon: "arrow.up.arrow.down",
-                    color: .secondary
-                ) {
-                    selectedStatus = .all
-                    selectedMethod = .all
-                }
-
-                if store.activeRequestCount > 0 {
-                    statusStripPill(
-                        title: "\(store.activeRequestCount) live",
-                        icon: "dot.radiowaves.left.and.right",
-                        color: .blue
-                    ) {}
-                }
-
-                if store.errorRequestCount > 0 {
-                    statusStripPill(
-                        title: "\(store.errorRequestCount) errors",
-                        icon: "exclamationmark.triangle.fill",
-                        color: .red
-                    ) {
-                        selectedStatus = selectedStatus == .failed ? .all : .failed
-                    }
-                }
-
-                if activeRulesCount > 0 || ruleStore.throttleProfile.isActive {
-                    statusStripPill(
-                        title: activeRulesSummaryText,
-                        icon: "slider.horizontal.3",
-                        color: ruleStore.throttleProfile == .offline || ruleStore.throttleProfile == .timeout ? .red : .purple
-                    ) {
-                        mode = .rules
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
-        }
-    }
-
-    private func statusStripPill(
-        title: String,
-        icon: String,
-        color: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.caption2)
-                Text(title)
+                Image(systemName: ruleStore.throttleProfile == .offline ? "wifi.slash" : "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                Text(activeOverridesText)
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
             }
-            .foregroundColor(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.12))
+            .foregroundColor(activeOverridesColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(activeOverridesColor.opacity(0.08))
             .cornerRadius(8)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
         }
         .buttonStyle(.plain)
     }
 
+    private func toastBanner(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+            Text(message)
+                .font(.caption.weight(.semibold))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.green)
+        .cornerRadius(16)
+        .padding(.top, 8)
+    }
+
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Menu {
+        HStack(spacing: 8) {
+            filterChip(title: "All", isSelected: selectedStatus == .all) {
+                selectedStatus = .all
+            }
+            filterChip(
+                title: store.errorRequestCount > 0 ? "Errors (\(store.errorRequestCount))" : "Errors",
+                isSelected: selectedStatus == .errors
+            ) {
+                selectedStatus = selectedStatus == .errors ? .all : .errors
+            }
+            filterChip(
+                title: "Mocked",
+                isSelected: selectedStatus == .mocked
+            ) {
+                selectedStatus = selectedStatus == .mocked ? .all : .mocked
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Section("Method") {
                     ForEach(MethodFilter.allCases) { method in
                         Button {
                             selectedMethod = method
@@ -246,35 +415,45 @@ public struct InspectorView: View {
                             }
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(selectedMethod == .all ? "Method" : selectedMethod.rawValue)
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.down")
-                            .font(.caption2)
-                    }
-                    .foregroundColor(selectedMethod == .all ? .primary : .white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(selectedMethod == .all ? Color.secondary.opacity(0.15) : Color.accentColor)
-                    .cornerRadius(8)
                 }
 
-                Divider()
-                    .frame(height: 18)
-
-                ForEach(StatusFilter.allCases) { status in
-                    filterChip(
-                        title: status.rawValue,
-                        isSelected: selectedStatus == status
-                    ) {
-                        selectedStatus = status
+                Section("Status") {
+                    ForEach(StatusFilter.allCases) { status in
+                        Button {
+                            selectedStatus = status
+                        } label: {
+                            HStack {
+                                Text(status.rawValue)
+                                if selectedStatus == status {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
                     }
                 }
+
+                if selectedMethod != .all || selectedStatus != .all {
+                    Button("Reset Filters") {
+                        selectedMethod = .all
+                        selectedStatus = .all
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.caption2.weight(.semibold))
+                    Text("Filter")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(hasGranularFilter ? Color.primary.opacity(0.16) : Color.secondary.opacity(0.10))
+                .cornerRadius(8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
     }
 
     private func filterChip(
@@ -285,109 +464,47 @@ public struct InspectorView: View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(isSelected ? .semibold : .regular))
-                .foregroundColor(isSelected ? .white : .primary)
+                .foregroundColor(.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
+                .background(isSelected ? Color.primary.opacity(0.14) : Color.secondary.opacity(0.08))
                 .cornerRadius(8)
         }
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private var content: some View {
-        switch mode {
-        case .rules:
-            RulesView(ruleStore: ruleStore)
-
-        case .requests:
-            if filteredTransactions.isEmpty {
-                emptyState
-            } else {
-                List(filteredTransactions) { transaction in
-                    NavigationLink {
-                        TransactionDetailView(transaction: transaction, ruleStore: ruleStore)
-                    } label: {
-                        TransactionRowView(transaction: transaction)
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            let curl = CURLBuilder.build(
-                                from: transaction,
-                                redactedHeaders: NetScope.shared.configuration.redactedHeaderNames
-                            )
-                            copyToClipboard(curl, label: "cURL copied")
-                        } label: {
-                            Label("cURL", systemImage: "terminal")
-                        }
-                        .tint(.blue)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.blockFrom(transaction: transaction))
-                        } label: {
-                            Label("Block", systemImage: "hand.raised.fill")
-                        }
-                        .tint(.red)
-
-                        Button {
-                            activeRuleSheet = InspectorRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
-                        } label: {
-                            Label("Mock", systemImage: "sparkles")
-                        }
-                        .tint(.purple)
-                    }
-                }
-                .listStyle(.plain)
-            }
-
-        case .endpoints:
-            if filteredTransactions.isEmpty {
-                emptyState
-            } else {
-                List(endpointGroups) { group in
-                    NavigationLink {
-                        EndpointGroupTransactionsView(group: group, ruleStore: ruleStore)
-                    } label: {
-                        endpointGroupRow(group)
-                    }
-                }
-                .listStyle(.plain)
-            }
-        }
-    }
-
     private func endpointGroupRow(_ group: EndpointGroup) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
                 Text(group.normalizedPath)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.medium))
                     .foregroundColor(.primary)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
                 Spacer()
 
                 Text("\(group.count)")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundColor(.primary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15))
+                    .background(Color.secondary.opacity(0.14))
                     .cornerRadius(6)
                     .monospacedDigit()
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if !group.host.isEmpty {
                     Text(group.host)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
 
                 if group.failureCount > 0 {
                     Text("\(group.failureCount) failed")
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.medium))
                         .foregroundColor(.red)
                 }
 
@@ -395,13 +512,13 @@ public struct InspectorView: View {
 
                 if let average = group.averageDuration {
                     Text("avg \(TimingMetrics.format(average))")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundColor(.secondary)
                         .monospacedDigit()
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     private var emptyState: some View {
@@ -443,19 +560,29 @@ public struct InspectorView: View {
 private struct EndpointGroupTransactionsView: View {
     let group: EndpointGroup
     let ruleStore: RuleStore
+    let preferredScheme: ColorScheme
 
     var body: some View {
-        List(group.transactions) { transaction in
-            NavigationLink {
-                TransactionDetailView(transaction: transaction, ruleStore: ruleStore)
-            } label: {
-                TransactionRowView(transaction: transaction)
+        List {
+            Section("History (\(group.transactions.count))") {
+                ForEach(group.transactions) { transaction in
+                    NavigationLink {
+                        TransactionDetailView(
+                            transaction: transaction,
+                            ruleStore: ruleStore,
+                            preferredScheme: preferredScheme
+                        )
+                    } label: {
+                        TransactionRowView(transaction: transaction)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                }
             }
         }
-        .listStyle(.plain)
-        .navigationTitle(group.normalizedPath)
         #if os(iOS)
+        .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .navigationTitle(group.normalizedPath)
     }
 }
