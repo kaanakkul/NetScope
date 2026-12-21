@@ -1,0 +1,576 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+// MARK: - Detail Tabs
+
+private enum DetailTab: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case request = "Request"
+    case response = "Response"
+
+    var id: String { rawValue }
+}
+
+private struct DetailRuleSheet: Identifiable {
+    let id = UUID()
+    let rule: NetworkRule
+}
+
+// MARK: - Transaction Detail View
+
+public struct TransactionDetailView: View {
+    public let transaction: NetworkTransaction
+    private let ruleStore: RuleStore
+
+    @State private var selectedTab: DetailTab = .overview
+    @State private var showPrettyJSON = true
+    @State private var bodySearchText = ""
+    @State private var copiedIndicator: String?
+    @State private var ruleSheet: DetailRuleSheet?
+
+    public init(
+        transaction: NetworkTransaction,
+        ruleStore: RuleStore = NetScope.shared.ruleStore
+    ) {
+        self.transaction = transaction
+        self.ruleStore = ruleStore
+    }
+
+    private var curlString: String {
+        CURLBuilder.build(
+            from: transaction,
+            redactedHeaders: NetScope.shared.configuration.redactedHeaderNames
+        )
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            Picker("Section", selection: $selectedTab) {
+                ForEach(DetailTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            if let copiedIndicator {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                    Text(copiedIndicator)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.green)
+                .cornerRadius(16)
+                .padding(.bottom, 8)
+            }
+
+            switch selectedTab {
+            case .overview:
+                overviewContent
+            case .request:
+                bodyAndHeadersContent(
+                    headers: transaction.request.headers,
+                    body: transaction.request.body,
+                    emptyTitle: "No Request Body"
+                )
+            case .response:
+                if let response = transaction.response {
+                    bodyAndHeadersContent(
+                        headers: response.headers,
+                        body: response.body,
+                        emptyTitle: "No Response Body"
+                    )
+                } else {
+                    emptySectionView(
+                        icon: transaction.state == .failed || transaction.state == .blocked
+                            ? "exclamationmark.triangle"
+                            : "clock",
+                        title: transaction.error?.localizedDescription ?? "No Response Received"
+                    )
+                }
+            }
+        }
+        .navigationTitle(transaction.request.path)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                Button {
+                    copyToClipboard(curlString, label: "cURL copied")
+                } label: {
+                    Label("Copy cURL", systemImage: "terminal")
+                }
+
+                if #available(iOS 16.0, macOS 13.0, *) {
+                    ShareLink(item: curlString) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+        .sheet(item: $ruleSheet) { sheet in
+            RuleEditorView(
+                rule: sheet.rule,
+                isEditingExisting: false,
+                ruleStore: ruleStore
+            ) {
+                ruleSheet = nil
+            }
+        }
+    }
+
+    private var overviewContent: some View {
+        List {
+            Section {
+                heroSummaryCard
+            }
+
+            Section("Quick Actions") {
+                quickActionsRow
+            }
+
+            Section("Request") {
+                detailRow(title: "URL", value: transaction.request.url.absoluteString, selectable: true)
+                detailRow(title: "Method", value: transaction.request.method)
+                detailRow(title: "State", value: transaction.state.rawValue.capitalized)
+                if let ruleName = transaction.appliedRuleName, !ruleName.isEmpty {
+                    detailRow(title: "Applied Rule", value: ruleName)
+                }
+                if transaction.isMocked {
+                    detailRow(title: "Source", value: "Mocked")
+                } else if transaction.isModified {
+                    detailRow(title: "Source", value: "Modified")
+                }
+                if let statusCode = transaction.response?.statusCode, statusCode > 0 {
+                    detailRow(title: "Status", value: "\(statusCode)")
+                }
+                if let mimeType = transaction.response?.mimeType, !mimeType.isEmpty {
+                    detailRow(title: "MIME Type", value: mimeType)
+                }
+            }
+
+            if hasTimingMetrics {
+                Section("Timing") {
+                    timingBarsContent
+                }
+            }
+
+            if let error = transaction.error {
+                Section("Error") {
+                    detailRow(title: "Domain", value: error.domain)
+                    detailRow(title: "Code", value: "\(error.code)")
+                    detailRow(title: "Message", value: error.localizedDescription, selectable: true)
+                }
+            }
+
+            let queryItems = transaction.request.queryItems
+            if !queryItems.isEmpty {
+                Section("Query Parameters") {
+                    ForEach(Array(queryItems.enumerated()), id: \.offset) { _, item in
+                        detailRow(title: item.name, value: item.value ?? "", selectable: true)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    private var heroSummaryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                summaryPill(title: transaction.request.method, color: methodColor)
+                heroStatusPill
+
+                if transaction.isMocked {
+                    summaryPill(title: "MOCK", color: .purple)
+                } else if transaction.isModified {
+                    summaryPill(title: "MODIFIED", color: .indigo)
+                }
+
+                Spacer()
+
+                if let duration = transaction.metrics.formattedDuration {
+                    Text(duration)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Text(transaction.request.url.absoluteString)
+                .font(.caption.weight(.medium))
+                .foregroundColor(.primary)
+                .textSelection(.enabled)
+                .onTapGesture {
+                    copyToClipboard(transaction.request.url.absoluteString, label: "URL copied")
+                }
+
+            HStack(spacing: 12) {
+                if transaction.request.bodySize > 0 {
+                    Label(
+                        ByteCountFormatter.string(fromByteCount: Int64(transaction.request.bodySize), countStyle: .file),
+                        systemImage: "arrow.up.circle"
+                    )
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                }
+
+                if let responseSize = transaction.response?.bodySize, responseSize > 0 {
+                    Label(
+                        ByteCountFormatter.string(fromByteCount: Int64(responseSize), countStyle: .file),
+                        systemImage: "arrow.down.circle"
+                    )
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                Text("Tap URL to copy")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var heroStatusPill: some View {
+        switch transaction.state {
+        case .pending:
+            summaryPill(title: "PENDING", color: .secondary)
+        case .blocked:
+            summaryPill(title: "BLOCKED", color: .red)
+        case .failed:
+            summaryPill(title: transaction.didTimeout ? "TIMEOUT" : "FAILED", color: .red)
+        case .completed:
+            if let code = transaction.response?.statusCode, code > 0 {
+                summaryPill(title: "\(code)", color: statusColor)
+            }
+        }
+    }
+
+    private var quickActionsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                quickActionButton(title: "Mock", icon: "sparkles", color: .purple) {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.mockFrom(transaction: transaction))
+                }
+                quickActionButton(title: "Block", icon: "hand.raised.fill", color: .red) {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.blockFrom(transaction: transaction))
+                }
+                quickActionButton(title: "Delay", icon: "tortoise.fill", color: .orange) {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.delayFrom(transaction: transaction))
+                }
+                quickActionButton(title: "Rewrite", icon: "pencil", color: .indigo) {
+                    ruleSheet = DetailRuleSheet(rule: NetworkRule.rewriteResponseFrom(transaction: transaction))
+                }
+                quickActionButton(title: "Replay", icon: "arrow.clockwise", color: .blue) {
+                    NetScope.shared.replay(transaction)
+                    showToast("Replayed request")
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func quickActionButton(
+        title: String,
+        icon: String,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(color)
+            }
+            .frame(width: 64, height: 52)
+            .background(color.opacity(0.12))
+            .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var timingBarsContent: some View {
+        let total = max(transaction.metrics.duration ?? 0, 0.001)
+        return VStack(spacing: 10) {
+            if let dns = transaction.metrics.dnsDuration {
+                timingBarRow(label: "DNS", interval: dns, total: total, color: .cyan)
+            }
+            if let tls = transaction.metrics.tlsDuration {
+                timingBarRow(label: "TLS", interval: tls, total: total, color: .purple)
+            }
+            if let ttfb = transaction.metrics.ttfbDuration {
+                timingBarRow(label: "TTFB", interval: ttfb, total: total, color: .orange)
+            }
+            if let duration = transaction.metrics.duration {
+                timingBarRow(label: "Total", interval: duration, total: total, color: .green)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func timingBarRow(label: String, interval: TimeInterval, total: TimeInterval, color: Color) -> some View {
+        let ratio = min(1, max(0.04, interval / total))
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(TimingMetrics.format(interval))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .monospacedDigit()
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.15))
+                        .frame(height: 6)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(6, proxy.size.width * ratio), height: 6)
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+
+    private func bodyAndHeadersContent(
+        headers: [String: String],
+        body: Data?,
+        emptyTitle: String
+    ) -> some View {
+        let formatted = JSONPrettyPrinter.displayBody(for: body)
+        let sortedHeaders = headers.sorted { lhs, rhs in
+            lhs.key.caseInsensitiveCompare(rhs.key) == .orderedAscending
+        }
+
+        return List {
+            if !sortedHeaders.isEmpty {
+                Section("Headers (\(sortedHeaders.count))") {
+                    ForEach(sortedHeaders, id: \.key) { key, value in
+                        detailRow(title: key, value: value, selectable: true)
+                    }
+                }
+            }
+
+            Section {
+                if let formatted {
+                    let fullText = displayBodyText(for: body, formatted: formatted)
+                    let trimmedSearch = bodySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let filteredResult = filterBodyLines(in: fullText, query: trimmedSearch)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            if formatted.isPrettyJSON {
+                                Toggle("Pretty JSON", isOn: $showPrettyJSON)
+                                    .font(.caption)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                copyToClipboard(fullText, label: "Body copied")
+                            } label: {
+                                Label("Copy", systemImage: "doc.on.doc")
+                                    .font(.caption)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            TextField("Search in body", text: $bodySearchText)
+                                .font(.caption)
+                                .disableAutocorrection(true)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                            if !bodySearchText.isEmpty {
+                                Button {
+                                    bodySearchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.secondary.opacity(0.12))
+                        .cornerRadius(8)
+
+                        if !trimmedSearch.isEmpty {
+                            Text(filteredResult.matchCount == 0 ? "No matching lines" : "\(filteredResult.matchCount) matching lines")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(filteredResult.matchCount == 0 ? .red : .accentColor)
+                        }
+
+                        if formatted.isTruncated {
+                            Text("Body preview is truncated due to size limit.")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            Text(trimmedSearch.isEmpty ? fullText : filteredResult.text)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    Text(emptyTitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                Text("Body")
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    private func filterBodyLines(in text: String, query: String) -> (text: String, matchCount: Int) {
+        guard !query.isEmpty else {
+            return (text, 0)
+        }
+        let matches = text
+            .components(separatedBy: .newlines)
+            .filter { $0.range(of: query, options: .caseInsensitive) != nil }
+        return (matches.joined(separator: "\n"), matches.count)
+    }
+
+    private func summaryPill(title: String, color: Color) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.15))
+            .cornerRadius(6)
+    }
+
+    private func emptySectionView(icon: String, title: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.largeTitle)
+                .foregroundColor(.secondary)
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func detailRow(title: String, value: String, selectable: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            if selectable {
+                Text(value)
+                    .font(.subheadline)
+                    .textSelection(.enabled)
+            } else {
+                Text(value)
+                    .font(.subheadline)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var hasTimingMetrics: Bool {
+        transaction.metrics.duration != nil
+            || transaction.metrics.dnsDuration != nil
+            || transaction.metrics.tlsDuration != nil
+            || transaction.metrics.ttfbDuration != nil
+    }
+
+    private var statusColor: Color {
+        guard let category = transaction.response?.statusCategory else {
+            return .secondary
+        }
+        switch category {
+        case .informational, .redirection:
+            return .blue
+        case .success:
+            return .green
+        case .clientError:
+            return .orange
+        case .serverError:
+            return .red
+        case .unknown:
+            return .secondary
+        }
+    }
+
+    private var methodColor: Color {
+        switch transaction.request.method {
+        case "GET":
+            return .blue
+        case "POST":
+            return .green
+        case "PUT", "PATCH":
+            return .orange
+        case "DELETE":
+            return .red
+        default:
+            return .secondary
+        }
+    }
+
+    private func displayBodyText(for rawData: Data?, formatted: JSONPrettyPrinter.FormattedBody) -> String {
+        if formatted.isPrettyJSON && !showPrettyJSON, let rawData, let rawText = String(data: rawData, encoding: .utf8) {
+            return rawText
+        }
+        return formatted.text
+    }
+
+    private func copyToClipboard(_ text: String, label: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+
+        showToast(label)
+    }
+
+    private func showToast(_ label: String) {
+        copiedIndicator = label
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if copiedIndicator == label {
+                copiedIndicator = nil
+            }
+        }
+    }
+}
