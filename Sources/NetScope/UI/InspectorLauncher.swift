@@ -74,7 +74,10 @@ private final class FloatingButtonWindow: UIWindow {
         if target.bounds.insetBy(dx: -4, dy: -4).contains(targetPoint) {
             return target.hitTest(targetPoint, with: event) ?? passthroughButton ?? target
         }
-        return nil
+        guard let hit = super.hitTest(point, with: event), hit !== rootViewController?.view, hit !== self else {
+            return nil
+        }
+        return hit
     }
 }
 
@@ -93,7 +96,7 @@ private final class FloatingButtonViewController: UIViewController {
     private let store: NetworkTransactionStore
     private let ruleStore: RuleStore
     private let onTap: () -> Void
-    private let onLongPress: (UIView) -> Void
+    private let menuProvider: () -> [UIMenuElement]
 
     private var cancellables = Set<AnyCancellable>()
     private var panStartCenter: CGPoint = .zero
@@ -104,12 +107,12 @@ private final class FloatingButtonViewController: UIViewController {
         store: NetworkTransactionStore,
         ruleStore: RuleStore,
         onTap: @escaping () -> Void,
-        onLongPress: @escaping (UIView) -> Void
+        menuProvider: @escaping () -> [UIMenuElement]
     ) {
         self.store = store
         self.ruleStore = ruleStore
         self.onTap = onTap
-        self.onLongPress = onLongPress
+        self.menuProvider = menuProvider
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -171,9 +174,16 @@ private final class FloatingButtonViewController: UIViewController {
         let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         orbButton.addGestureRecognizer(panGesture)
 
-        let longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPressGesture.minimumPressDuration = 0.45
-        orbButton.addGestureRecognizer(longPressGesture)
+        orbButton.showsMenuAsPrimaryAction = false
+        orbButton.menu = UIMenu(title: "NetScope", children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.menuProvider() ?? [])
+            }
+        ])
+
+        orbButton.isAccessibilityElement = true
+        orbButton.accessibilityLabel = "NetScope"
+        orbButton.accessibilityHint = "Opens the network inspector. Long press for quick actions."
 
         containerView.addSubview(orbButton)
         view.addSubview(containerView)
@@ -216,6 +226,7 @@ private final class FloatingButtonViewController: UIViewController {
         badgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.9).cgColor
         badgeLabel.isHidden = true
         badgeLabel.isUserInteractionEnabled = false
+        badgeLabel.isAccessibilityElement = false
         containerView.addSubview(badgeLabel)
     }
 
@@ -268,6 +279,9 @@ private final class FloatingButtonViewController: UIViewController {
     }
 
     private func updateBadge(totalCount: Int, errorCount: Int) {
+        orbButton.accessibilityValue = errorCount > 0
+            ? "\(totalCount) requests, \(errorCount) errors"
+            : "\(totalCount) requests"
         if totalCount <= 0 {
             badgeLabel.isHidden = true
             return
@@ -287,7 +301,7 @@ private final class FloatingButtonViewController: UIViewController {
 
     private func updateSpinner(isActive: Bool) {
         if isActive {
-            if spinnerLayer.animation(forKey: Self.spinnerAnimationKey) == nil {
+            if !UIAccessibility.isReduceMotionEnabled, spinnerLayer.animation(forKey: Self.spinnerAnimationKey) == nil {
                 let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
                 rotation.fromValue = 0
                 rotation.toValue = Double.pi * 2
@@ -316,6 +330,20 @@ private final class FloatingButtonViewController: UIViewController {
             return
         }
         lastEventID = event.id
+
+        if UIAccessibility.isReduceMotionEnabled {
+            switch event.kind {
+            case .started:
+                break
+            case .succeeded:
+                flashOrbBorder(color: .systemGreen)
+            case .failed, .blocked:
+                flashOrbBorder(color: .systemRed)
+            case .mocked:
+                flashOrbBorder(color: .systemPurple)
+            }
+            return
+        }
 
         switch event.kind {
         case .started:
@@ -447,16 +475,6 @@ private final class FloatingButtonViewController: UIViewController {
         onTap()
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else {
-            return
-        }
-        handleTouchUp()
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
-        onLongPress(containerView)
-    }
-
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: view)
         switch gesture.state {
@@ -545,48 +563,41 @@ final class InspectorLauncher {
         presenter.present(hostingController, animated: true)
     }
 
-    func presentQuickMenu(
-        from sourceView: UIView,
+    func quickMenuElements(
         store: NetworkTransactionStore,
         ruleStore: RuleStore
-    ) {
-        guard let presenter = topmostViewController(), !(presenter is UIAlertController) else {
-            return
-        }
-
+    ) -> [UIMenuElement] {
         let isOffline = ruleStore.currentThrottleProfile() == .offline
-        let alert = UIAlertController(title: "NetScope", message: nil, preferredStyle: .actionSheet)
 
-        alert.addAction(UIAlertAction(title: "Open NetScope", style: .default) { [weak self] _ in
+        let open = UIAction(title: "Open NetScope", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { [weak self] _ in
             self?.presentInspector(store: store, ruleStore: ruleStore)
-        })
-
-        alert.addAction(
-            UIAlertAction(
-                title: isOffline ? "Disable Offline Mode" : "Simulate Offline Mode",
-                style: isOffline ? .default : .destructive
-            ) { _ in
-                ruleStore.setThrottleProfile(isOffline ? .disabled : .offline)
-            }
-        )
-
-        alert.addAction(UIAlertAction(title: "Clear Requests", style: .default) { _ in
-            store.clear()
-        })
-
-        alert.addAction(UIAlertAction(title: "Hide Floating Button", style: .destructive) { [weak self] _ in
-            self?.hideFloatingButton()
-        })
-
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-
-        if let popover = alert.popoverPresentationController {
-            let sourceRect = sourceView.convert(sourceView.bounds, to: presenter.view)
-            popover.sourceView = presenter.view
-            popover.sourceRect = sourceRect
         }
 
-        presenter.present(alert, animated: true)
+        let offline = UIAction(
+            title: isOffline ? "Disable Offline Mode" : "Simulate Offline Mode",
+            image: UIImage(systemName: isOffline ? "wifi" : "wifi.slash"),
+            attributes: isOffline ? [] : .destructive
+        ) { _ in
+            ruleStore.setThrottleProfile(isOffline ? .disabled : .offline)
+        }
+
+        let clear = UIAction(title: "Clear Requests", image: UIImage(systemName: "trash")) { _ in
+            store.clear()
+        }
+
+        let hide = UIAction(
+            title: "Hide Floating Button",
+            image: UIImage(systemName: "eye.slash"),
+            attributes: .destructive
+        ) { [weak self] _ in
+            self?.hideFloatingButton()
+        }
+
+        return [
+            UIMenu(options: .displayInline, children: [open]),
+            UIMenu(options: .displayInline, children: [offline, clear]),
+            UIMenu(options: .displayInline, children: [hide])
+        ]
     }
 
     func dismissInspector() {
@@ -637,8 +648,8 @@ final class InspectorLauncher {
             onTap: { [weak self] in
                 self?.presentInspector(store: store, ruleStore: ruleStore)
             },
-            onLongPress: { [weak self] sourceView in
-                self?.presentQuickMenu(from: sourceView, store: store, ruleStore: ruleStore)
+            menuProvider: { [weak self] in
+                self?.quickMenuElements(store: store, ruleStore: ruleStore) ?? []
             }
         )
         window.rootViewController = controller

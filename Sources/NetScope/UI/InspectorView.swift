@@ -187,10 +187,6 @@ public struct InspectorView: View {
 
     private var requestsTabContent: some View {
         VStack(spacing: 0) {
-            if let toastMessage {
-                toastBanner(toastMessage)
-            }
-
             if hasActiveOverrides {
                 activeOverrideBanner
             }
@@ -257,21 +253,11 @@ public struct InspectorView: View {
         #endif
         .searchable(text: $searchText, prompt: "URL, method, status")
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                if let onDismiss {
-                    Button("Close", action: onDismiss)
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                appearanceToggleButton
-                Button {
-                    store.clear()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(store.transactions.isEmpty)
+            inspectorToolbar(clearLabel: "Clear Requests", isClearDisabled: store.transactions.isEmpty) {
+                store.clear()
             }
         }
+        .netScopeToast($toastMessage)
     }
 
     private var endpointsTabContent: some View {
@@ -309,21 +295,11 @@ public struct InspectorView: View {
         #endif
         .searchable(text: $searchText, prompt: "URL, method, status")
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                if let onDismiss {
-                    Button("Close", action: onDismiss)
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                appearanceToggleButton
-                Button {
-                    store.clear()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(store.transactions.isEmpty)
+            inspectorToolbar(clearLabel: "Clear Requests", isClearDisabled: store.transactions.isEmpty) {
+                store.clear()
             }
         }
+        .netScopeToast($toastMessage)
     }
 
     private var rulesTabContent: some View {
@@ -333,19 +309,11 @@ public struct InspectorView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if let onDismiss {
-                        Button("Close", action: onDismiss)
-                    }
-                }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    appearanceToggleButton
-                    Button {
-                        isClearRulesConfirmationPresented = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .disabled(ruleStore.rules.isEmpty && !ruleStore.throttleProfile.isActive)
+                inspectorToolbar(
+                    clearLabel: "Delete All Rules",
+                    isClearDisabled: ruleStore.rules.isEmpty && !ruleStore.throttleProfile.isActive
+                ) {
+                    isClearRulesConfirmationPresented = true
                 }
             }
             .confirmationDialog(
@@ -363,13 +331,36 @@ public struct InspectorView: View {
             }
     }
 
+    @ToolbarContentBuilder
+    private func inspectorToolbar(
+        clearLabel: String,
+        isClearDisabled: Bool,
+        clearAction: @escaping () -> Void
+    ) -> some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            if let onDismiss {
+                Button("Close", action: onDismiss)
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            appearanceToggleButton
+            Button(action: clearAction) {
+                Label(clearLabel, systemImage: "trash")
+            }
+            .disabled(isClearDisabled)
+        }
+    }
+
     private var appearanceToggleButton: some View {
         Button {
             let next: InspectorAppearance = currentScheme == .dark ? .light : .dark
             appearanceRaw = next.rawValue
             onAppearanceChange?(next == .dark ? .dark : .light)
         } label: {
-            Image(systemName: currentScheme == .dark ? "sun.max" : "moon")
+            Label(
+                currentScheme == .dark ? "Light Appearance" : "Dark Appearance",
+                systemImage: currentScheme == .dark ? "sun.max" : "moon"
+            )
         }
     }
 
@@ -395,21 +386,6 @@ public struct InspectorView: View {
             .padding(.top, 8)
         }
         .buttonStyle(.plain)
-    }
-
-    private func toastBanner(_ message: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-            Text(message)
-                .font(.caption.weight(.semibold))
-        }
-        .foregroundColor(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.green)
-        .cornerRadius(16)
-        .padding(.top, 8)
     }
 
     private var filterBar: some View {
@@ -570,19 +546,8 @@ public struct InspectorView: View {
     }
 
     private func copyToClipboard(_ text: String, label: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
-
+        NetScopeClipboard.copy(text)
         toastMessage = label
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if toastMessage == label {
-                toastMessage = nil
-            }
-        }
     }
 }
 

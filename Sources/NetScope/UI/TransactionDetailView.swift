@@ -151,6 +151,7 @@ private struct TransactionDetailContent: View, Equatable {
     @State private var isHeadersExpanded = false
     @State private var isBodySearchVisible = false
     @State private var bodySearchText = ""
+    @State private var currentMatchIndex = 0
     @State private var copiedIndicator: String?
     @State private var ruleSheet: DetailRuleSheet?
 
@@ -171,21 +172,6 @@ private struct TransactionDetailContent: View, Equatable {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-
-            if let copiedIndicator {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                    Text(copiedIndicator)
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.green)
-                .cornerRadius(16)
-                .padding(.bottom, 8)
-            }
 
             switch selectedTab {
             case .overview:
@@ -244,6 +230,7 @@ private struct TransactionDetailContent: View, Equatable {
             }
             .preferredColorScheme(preferredScheme)
         }
+        .netScopeToast($copiedIndicator)
     }
 
     private var overviewContent: some View {
@@ -290,7 +277,7 @@ private struct TransactionDetailContent: View, Equatable {
                 heroStatusPill
                 Text(transaction.request.method)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(methodColor)
+                    .foregroundColor(NetScopeTheme.methodColor(transaction.request.method))
 
                 if transaction.isMocked {
                     summaryPill(title: "MOCK", color: .purple)
@@ -308,13 +295,39 @@ private struct TransactionDetailContent: View, Equatable {
                 }
             }
 
-            Text(transaction.request.url.absoluteString)
-                .font(.caption.weight(.medium))
-                .foregroundColor(.primary)
-                .textSelection(.enabled)
-                .onTapGesture {
+            HStack(alignment: .top, spacing: 8) {
+                Text(transaction.request.url.absoluteString)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
                     copyToClipboard(transaction.request.url.absoluteString, label: "URL copied")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Copy URL")
+            }
+            .contextMenu {
+                Button {
+                    copyToClipboard(transaction.request.url.absoluteString, label: "URL copied")
+                } label: {
+                    Label("Copy URL", systemImage: "link")
+                }
+                Button {
+                    copyToClipboard(transaction.request.path, label: "Path copied")
+                } label: {
+                    Label("Copy Path", systemImage: "folder")
+                }
+                Button {
+                    copyToClipboard(curlString, label: "cURL copied")
+                } label: {
+                    Label("Copy as cURL", systemImage: "terminal")
+                }
+            }
 
             if hasCompactMetadata {
                 VStack(alignment: .leading, spacing: 6) {
@@ -351,10 +364,6 @@ private struct TransactionDetailContent: View, Equatable {
                 }
 
                 Spacer()
-
-                Text("Tap URL to copy")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
             }
         }
         .padding(.vertical, 4)
@@ -397,7 +406,7 @@ private struct TransactionDetailContent: View, Equatable {
             summaryPill(title: transaction.didTimeout ? "TIMEOUT" : "FAILED", color: .red)
         case .completed:
             if let code = transaction.response?.statusCode, code > 0 {
-                summaryPill(title: "\(code)", color: statusColor)
+                summaryPill(title: "\(code)", color: NetScopeTheme.statusColor(for: transaction))
             }
         }
     }
@@ -476,32 +485,52 @@ private struct TransactionDetailContent: View, Equatable {
 
     private var timingBarsContent: some View {
         let total = max(transaction.metrics.duration ?? 0, 0.001)
-        return VStack(spacing: 10) {
-            if let dns = transaction.metrics.dnsDuration {
-                timingBarRow(label: "DNS", interval: dns, total: total, color: .secondary)
-            }
-            if let tls = transaction.metrics.tlsDuration {
-                timingBarRow(label: "TLS", interval: tls, total: total, color: .secondary)
-            }
-            if let ttfb = transaction.metrics.ttfbDuration {
-                timingBarRow(label: "TTFB", interval: ttfb, total: total, color: .accentColor.opacity(0.7))
-            }
-            if let duration = transaction.metrics.duration {
-                timingBarRow(label: "Total", interval: duration, total: total, color: .accentColor)
+        let phases = transaction.metrics.phases
+        return VStack(alignment: .leading, spacing: 10) {
+            if phases.isEmpty {
+                if let duration = transaction.metrics.duration {
+                    waterfallRow(label: "Total", offset: 0, duration: duration, total: total, color: .accentColor)
+                }
+            } else {
+                ForEach(phases) { phase in
+                    waterfallRow(
+                        label: phase.name,
+                        offset: phase.offset,
+                        duration: phase.duration,
+                        total: total,
+                        color: phaseColor(phase.name)
+                    )
+                }
+                Divider()
+                HStack {
+                    Text("Total")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text(TimingMetrics.format(total))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                }
             }
         }
         .padding(.vertical, 4)
     }
 
-    private func timingBarRow(label: String, interval: TimeInterval, total: TimeInterval, color: Color) -> some View {
-        let ratio = min(1, max(0.04, interval / total))
+    private func waterfallRow(
+        label: String,
+        offset: TimeInterval,
+        duration: TimeInterval,
+        total: TimeInterval,
+        color: Color
+    ) -> some View {
+        let startRatio = min(1, max(0, offset / total))
+        let widthRatio = min(1 - startRatio, max(0, duration / total))
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(label)
                     .font(.caption.weight(.medium))
                     .foregroundColor(.secondary)
                 Spacer()
-                Text(TimingMetrics.format(interval))
+                Text(TimingMetrics.format(duration))
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.primary)
                     .monospacedDigit()
@@ -509,14 +538,37 @@ private struct TransactionDetailContent: View, Equatable {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.secondary.opacity(0.15))
-                        .frame(height: 6)
+                        .fill(Color.secondary.opacity(0.12))
                     Capsule()
                         .fill(color)
-                        .frame(width: max(6, proxy.size.width * ratio), height: 6)
+                        .frame(width: max(4, proxy.size.width * widthRatio))
+                        .offset(x: min(proxy.size.width - 4, proxy.size.width * startRatio))
                 }
             }
             .frame(height: 6)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label), starts at \(TimingMetrics.format(offset)), takes \(TimingMetrics.format(duration))")
+    }
+
+    private func phaseColor(_ name: String) -> Color {
+        switch name {
+        case "Queued":
+            return .secondary
+        case "DNS":
+            return .teal
+        case "Connect":
+            return .orange
+        case "TLS":
+            return .purple
+        case "Send":
+            return .green
+        case "Wait":
+            return .gray
+        case "Receive":
+            return .blue
+        default:
+            return .accentColor
         }
     }
 
@@ -531,60 +583,79 @@ private struct TransactionDetailContent: View, Equatable {
             lhs.key.caseInsensitiveCompare(rhs.key) == .orderedAscending
         }
         let trimmedSearch = bodySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let visibleLines = trimmedSearch.isEmpty
-            ? rendered.lines
-            : rendered.lines.filter { $0.plain.range(of: trimmedSearch, options: .caseInsensitive) != nil }
+        let matchIDs = trimmedSearch.isEmpty
+            ? []
+            : rendered.lines.filter { $0.plain.range(of: trimmedSearch, options: .caseInsensitive) != nil }.map(\.id)
+        let activeMatchID = matchIDs.isEmpty ? nil : matchIDs[min(currentMatchIndex, matchIDs.count - 1)]
 
-        return List {
-            if !sortedHeaders.isEmpty {
-                if rendered.formatted != nil {
-                    Section {
-                        DisclosureGroup("Headers (\(sortedHeaders.count))", isExpanded: $isHeadersExpanded) {
+        return ScrollViewReader { proxy in
+            List {
+                if !sortedHeaders.isEmpty {
+                    if rendered.formatted != nil {
+                        Section {
+                            DisclosureGroup("Headers (\(sortedHeaders.count))", isExpanded: $isHeadersExpanded) {
+                                ForEach(sortedHeaders, id: \.key) { key, value in
+                                    detailRow(title: key, value: value, selectable: true)
+                                }
+                            }
+                        }
+                    } else {
+                        Section("Headers (\(sortedHeaders.count))") {
                             ForEach(sortedHeaders, id: \.key) { key, value in
                                 detailRow(title: key, value: value, selectable: true)
                             }
                         }
                     }
-                } else {
-                    Section("Headers (\(sortedHeaders.count))") {
-                        ForEach(sortedHeaders, id: \.key) { key, value in
-                            detailRow(title: key, value: value, selectable: true)
+                }
+
+                Section {
+                    if let formatted = rendered.formatted {
+                        bodyToolbar(
+                            formatted: formatted,
+                            fullText: rendered.fullText,
+                            trimmedSearch: trimmedSearch,
+                            matchIDs: matchIDs
+                        )
+
+                        ForEach(rendered.lines) { line in
+                            bodyLineRow(line, query: trimmedSearch, isActiveMatch: line.id == activeMatchID)
+                        }
+                    } else {
+                        Text(emptyTitle)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("Body")
+                }
+            }
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .environment(\.defaultMinListRowHeight, 0)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isBodySearchVisible && rendered.formatted != nil {
+                    bodySearchBar(trimmedSearch: trimmedSearch, matchIDs: matchIDs) { matchID in
+                        withAnimation {
+                            proxy.scrollTo(matchID, anchor: .center)
                         }
                     }
                 }
             }
-
-            Section {
-                if let formatted = rendered.formatted {
-                    bodyToolbar(
-                        formatted: formatted,
-                        fullText: rendered.fullText,
-                        trimmedSearch: trimmedSearch,
-                        matchCount: visibleLines.count
-                    )
-
-                    ForEach(visibleLines) { line in
-                        bodyLineRow(line)
-                    }
-                } else {
-                    Text(emptyTitle)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+            .onChange(of: trimmedSearch) { _ in
+                currentMatchIndex = 0
+                if let first = matchIDs.first {
+                    proxy.scrollTo(first, anchor: .center)
                 }
-            } header: {
-                Text("Body")
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
     }
 
     private func bodyToolbar(
         formatted: JSONPrettyPrinter.FormattedBody,
         fullText: String,
         trimmedSearch: String,
-        matchCount: Int
+        matchIDs: [Int]
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -618,40 +689,6 @@ private struct TransactionDetailContent: View, Equatable {
                 .foregroundColor(.accentColor)
             }
 
-            if isBodySearchVisible {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextField("Search in body", text: $bodySearchText)
-                        .font(.caption)
-                        .disableAutocorrection(true)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                    if !bodySearchText.isEmpty {
-                        Button {
-                            bodySearchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.secondary.opacity(0.12))
-                .cornerRadius(8)
-            }
-
-            if !trimmedSearch.isEmpty {
-                Text(matchCount == 0 ? "No matching lines" : "\(matchCount) matching lines")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(matchCount == 0 ? .red : .accentColor)
-            }
-
             if formatted.isTruncated {
                 Text("Body preview is truncated due to size limit.")
                     .font(.caption)
@@ -661,30 +698,114 @@ private struct TransactionDetailContent: View, Equatable {
         .padding(.vertical, 4)
     }
 
-    private func bodyLineRow(_ line: BodyLine) -> some View {
+    private func bodySearchBar(
+        trimmedSearch: String,
+        matchIDs: [Int],
+        scrollToMatch: @escaping (Int) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                TextField("Search in body", text: $bodySearchText)
+                    .font(.caption)
+                    .disableAutocorrection(true)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                if !bodySearchText.isEmpty {
+                    Button {
+                        bodySearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.secondary.opacity(0.12))
+            .cornerRadius(8)
+
+            if !trimmedSearch.isEmpty {
+                HStack(spacing: 12) {
+                    if matchIDs.isEmpty {
+                        Text("No matches")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.red)
+                    } else {
+                        Text("\(min(currentMatchIndex, matchIDs.count - 1) + 1) of \(matchIDs.count) lines")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                            .monospacedDigit()
+                    }
+
+                    Spacer()
+
+                    Button {
+                        currentMatchIndex = (currentMatchIndex - 1 + matchIDs.count) % matchIDs.count
+                        scrollToMatch(matchIDs[currentMatchIndex])
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(matchIDs.isEmpty)
+                    .accessibilityLabel("Previous match")
+
+                    Button {
+                        currentMatchIndex = (currentMatchIndex + 1) % matchIDs.count
+                        scrollToMatch(matchIDs[currentMatchIndex])
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(matchIDs.isEmpty)
+                    .accessibilityLabel("Next match")
+                }
+                .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func bodyLineRow(_ line: BodyLine, query: String, isActiveMatch: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(line.number.map(String.init) ?? "")
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundColor(.secondary.opacity(0.7))
                 .frame(minWidth: 28, alignment: .trailing)
-            Text(line.text)
+            Text(highlightMatches(in: line.text, query: query, isActive: isActiveMatch))
                 .font(.system(.caption, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 1)
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 12))
         .listRowSeparator(.hidden)
+        .id(line.id)
+    }
+
+    private func highlightMatches(in text: AttributedString, query: String, isActive: Bool) -> AttributedString {
+        guard !query.isEmpty else {
+            return text
+        }
+        var result = text
+        var searchStart = result.startIndex
+        while searchStart < result.endIndex,
+              let range = result[searchStart...].range(of: query, options: .caseInsensitive) {
+            result[range].backgroundColor = isActive ? Color.orange.opacity(0.55) : Color.yellow.opacity(0.35)
+            searchStart = range.upperBound
+        }
+        return result
     }
 
     private func summaryPill(title: String, color: Color) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundColor(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.12))
-            .cornerRadius(6)
-            .monospacedDigit()
+        NetScopePill(title: title, color: color)
     }
 
     private func emptySectionView(icon: String, title: String) -> some View {
@@ -725,56 +846,12 @@ private struct TransactionDetailContent: View, Equatable {
             || transaction.metrics.ttfbDuration != nil
     }
 
-    private var statusColor: Color {
-        guard let category = transaction.response?.statusCategory else {
-            return .secondary
-        }
-        switch category {
-        case .informational, .redirection:
-            return .blue
-        case .success:
-            return .green
-        case .clientError:
-            return .orange
-        case .serverError:
-            return .red
-        case .unknown:
-            return .secondary
-        }
-    }
-
-    private var methodColor: Color {
-        switch transaction.request.method {
-        case "GET":
-            return .blue
-        case "POST":
-            return .green
-        case "PUT", "PATCH":
-            return .orange
-        case "DELETE":
-            return .red
-        default:
-            return .secondary
-        }
-    }
-
     private func copyToClipboard(_ text: String, label: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
-
+        NetScopeClipboard.copy(text)
         showToast(label)
     }
 
     private func showToast(_ label: String) {
         copiedIndicator = label
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if copiedIndicator == label {
-                copiedIndicator = nil
-            }
-        }
     }
 }

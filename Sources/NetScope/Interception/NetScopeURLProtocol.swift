@@ -868,8 +868,35 @@ public final class NetScopeURLProtocol: URLProtocol, @unchecked Sendable {
             duration: total,
             dnsDuration: dns,
             tlsDuration: tls,
-            ttfbDuration: ttfb
+            ttfbDuration: ttfb,
+            phases: timingPhases(for: transactionMetric)
         )
+    }
+
+    static func timingPhases(for metric: URLSessionTaskTransactionMetrics) -> [TimingPhase] {
+        guard let base = metric.fetchStartDate else {
+            return []
+        }
+
+        var phases: [TimingPhase] = []
+        func append(_ name: String, _ start: Date?, _ end: Date?) {
+            guard let start, let end, end >= start else {
+                return
+            }
+            phases.append(TimingPhase(name: name, offset: start.timeIntervalSince(base), duration: end.timeIntervalSince(start)))
+        }
+
+        append("DNS", metric.domainLookupStartDate, metric.domainLookupEndDate)
+        append("Connect", metric.connectStartDate, metric.secureConnectionStartDate ?? metric.connectEndDate)
+        append("TLS", metric.secureConnectionStartDate, metric.secureConnectionEndDate)
+        append("Send", metric.requestStartDate, metric.requestEndDate)
+        append("Wait", metric.requestEndDate, metric.responseStartDate)
+        append("Receive", metric.responseStartDate, metric.responseEndDate)
+
+        if let firstOffset = phases.map(\.offset).min(), firstOffset > 0.001 {
+            phases.insert(TimingPhase(name: "Queued", offset: 0, duration: firstOffset), at: 0)
+        }
+        return phases
     }
 
     private static func intervalBetween(_ start: Date?, _ end: Date?) -> TimeInterval? {

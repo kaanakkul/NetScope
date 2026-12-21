@@ -122,6 +122,20 @@ public struct ResponseSnapshot: Sendable, Equatable {
 
 // MARK: - Metrics
 
+public struct TimingPhase: Sendable, Equatable, Identifiable {
+    public let name: String
+    public let offset: TimeInterval
+    public let duration: TimeInterval
+
+    public var id: String { name }
+
+    public init(name: String, offset: TimeInterval, duration: TimeInterval) {
+        self.name = name
+        self.offset = max(0, offset)
+        self.duration = max(0, duration)
+    }
+}
+
 public struct TimingMetrics: Sendable, Equatable {
     public let startDate: Date
     public let endDate: Date?
@@ -129,6 +143,7 @@ public struct TimingMetrics: Sendable, Equatable {
     public let dnsDuration: TimeInterval?
     public let tlsDuration: TimeInterval?
     public let ttfbDuration: TimeInterval?
+    public let phases: [TimingPhase]
 
     public init(
         startDate: Date,
@@ -136,7 +151,8 @@ public struct TimingMetrics: Sendable, Equatable {
         duration: TimeInterval? = nil,
         dnsDuration: TimeInterval? = nil,
         tlsDuration: TimeInterval? = nil,
-        ttfbDuration: TimeInterval? = nil
+        ttfbDuration: TimeInterval? = nil,
+        phases: [TimingPhase] = []
     ) {
         self.startDate = startDate
         self.endDate = endDate
@@ -144,6 +160,7 @@ public struct TimingMetrics: Sendable, Equatable {
         self.dnsDuration = dnsDuration
         self.tlsDuration = tlsDuration
         self.ttfbDuration = ttfbDuration
+        self.phases = phases
     }
 
     public var formattedDuration: String? {

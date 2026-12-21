@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct TransactionRowView: View {
     public let transaction: NetworkTransaction
+    @ScaledMetric(relativeTo: .caption2) private var statusColumnWidth: CGFloat = 40
 
     public init(transaction: NetworkTransaction) {
         self.transaction = transaction
@@ -12,7 +13,7 @@ public struct TransactionRowView: View {
     public var body: some View {
         HStack(alignment: .center, spacing: 10) {
             statusColumn
-                .frame(width: 38)
+                .frame(minWidth: statusColumnWidth)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 4) {
@@ -33,8 +34,17 @@ public struct TransactionRowView: View {
 
                 HStack(spacing: 6) {
                     Text(transaction.request.method)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(NetScopeTheme.methodColor(transaction.request.method))
+
+                    if !transaction.request.host.isEmpty {
+                        Text(transaction.request.host)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .layoutPriority(-1)
+                    }
 
                     if let formattedDuration = transaction.metrics.formattedDuration {
                         Text("·")
@@ -56,6 +66,31 @@ public struct TransactionRowView: View {
             }
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityDescription)
+    }
+
+    private var accessibilityDescription: String {
+        var parts = [transaction.request.method, transaction.request.path]
+        switch transaction.state {
+        case .pending:
+            parts.append("pending")
+        case .blocked:
+            parts.append("blocked")
+        case .failed:
+            parts.append(transaction.didTimeout ? "timed out" : "failed")
+        case .completed:
+            if let code = transaction.response?.statusCode {
+                parts.append("status \(code)")
+            }
+        }
+        if transaction.isMocked {
+            parts.append("mocked")
+        }
+        if let duration = transaction.metrics.formattedDuration {
+            parts.append(duration)
+        }
+        return parts.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -64,28 +99,27 @@ public struct TransactionRowView: View {
         case .pending:
             ProgressView()
                 .controlSize(.mini)
-                .frame(width: 38, height: 22)
+                .frame(minWidth: statusColumnWidth, minHeight: 22)
         case .blocked:
-            statusPill(title: "BLK", color: .red)
+            statusPill(title: "BLK")
         case .failed:
-            statusPill(title: transaction.didTimeout ? "TMO" : "ERR", color: .red)
+            statusPill(title: transaction.didTimeout ? "TMO" : "ERR")
         case .completed:
             if let statusCode = transaction.response?.statusCode, statusCode > 0 {
-                statusPill(title: "\(statusCode)", color: statusColor)
+                statusPill(title: "\(statusCode)")
             } else {
-                statusPill(title: "OK", color: .secondary)
+                statusPill(title: "OK")
             }
         }
     }
 
-    private func statusPill(title: String, color: Color) -> some View {
-        Text(title)
-            .font(.caption2.weight(.semibold))
-            .foregroundColor(color)
-            .monospacedDigit()
-            .frame(width: 38, height: 22)
-            .background(color.opacity(0.12))
-            .cornerRadius(6)
+    private func statusPill(title: String) -> some View {
+        NetScopePill(
+            title: title,
+            color: NetScopeTheme.statusColor(for: transaction),
+            font: .caption2.weight(.semibold),
+            minWidth: statusColumnWidth
+        )
     }
 
     private func miniTag(title: String) -> some View {
@@ -98,24 +132,6 @@ public struct TransactionRowView: View {
                 RoundedRectangle(cornerRadius: 4)
                     .stroke(Color.secondary.opacity(0.35), lineWidth: 0.5)
             )
-    }
-
-    private var statusColor: Color {
-        guard let category = transaction.response?.statusCategory else {
-            return .secondary
-        }
-        switch category {
-        case .informational, .redirection:
-            return .blue
-        case .success:
-            return .green
-        case .clientError:
-            return .orange
-        case .serverError:
-            return .red
-        case .unknown:
-            return .secondary
-        }
     }
 
     private var formattedTime: String {
