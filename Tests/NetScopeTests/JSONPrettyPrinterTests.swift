@@ -47,4 +47,28 @@ final class JSONPrettyPrinterTests: XCTestCase {
         let fallback = JSONPrettyPrinter.highlightedJSON(oversized)
         XCTAssertEqual(String(fallback.characters).count, 70_000)
     }
+
+    func testHighlightedJSONColorsTokens() {
+        let highlighted = JSONPrettyPrinter.highlightedJSON("\"id\" : 7")
+        let coloredRuns = highlighted.runs.filter { $0.foregroundColor != nil }
+        XCTAssertEqual(coloredRuns.count, 3)
+        XCTAssertEqual(String(highlighted.characters), "\"id\" : 7")
+    }
+
+    func testHighlightedJSONLinesSplitsOnNewlines() {
+        let lines = JSONPrettyPrinter.highlightedJSONLines("{\n  \"a\" : 1\n}")
+        XCTAssertEqual(lines.map { String($0.characters) }, ["{", "  \"a\" : 1", "}"])
+    }
+
+    func testHighlightedJSONHandlesLargeInputQuickly() throws {
+        let items = (0..<4_000).map { "{\"id\":\($0),\"name\":\"item\($0)\",\"active\":true}" }
+        let data = Data("[\(items.joined(separator: ","))]".utf8)
+        let pretty = try XCTUnwrap(JSONPrettyPrinter.format(data))
+        XCTAssertGreaterThan(pretty.utf8.count, 100_000)
+
+        let start = Date()
+        let highlighted = JSONPrettyPrinter.highlightedJSON(pretty)
+        XCTAssertEqual(String(highlighted.characters), pretty)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
 }

@@ -28,14 +28,6 @@ public struct TransactionDetailView: View {
     private let ruleStore: RuleStore
     private let preferredScheme: ColorScheme?
 
-    @State private var selectedTab: DetailTab = .overview
-    @State private var showPrettyJSON = true
-    @State private var isHeadersExpanded = false
-    @State private var isBodySearchVisible = false
-    @State private var bodySearchText = ""
-    @State private var copiedIndicator: String?
-    @State private var ruleSheet: DetailRuleSheet?
-
     public init(
         transaction: NetworkTransaction,
         store: NetworkTransactionStore = NetScope.shared.store,
@@ -52,6 +44,116 @@ public struct TransactionDetailView: View {
         store.transactions.first { $0.id == initialTransaction.id } ?? initialTransaction
     }
 
+    public var body: some View {
+        TransactionDetailContent(
+            transaction: transaction,
+            ruleStore: ruleStore,
+            preferredScheme: preferredScheme
+        )
+        .equatable()
+    }
+}
+
+// MARK: - Body Rendering
+
+private struct BodyLine: Identifiable {
+    let id: Int
+    let number: Int?
+    let text: AttributedString
+    let plain: String
+}
+
+private final class BodyRenderCache {
+    struct Entry {
+        let data: Data?
+        let isPretty: Bool
+        let formatted: JSONPrettyPrinter.FormattedBody?
+        let fullText: String
+        let lines: [BodyLine]
+    }
+
+    private static let maxChunkLength = 1_000
+    private var entries: [String: Entry] = [:]
+
+    func entry(slot: String, data: Data?, prettyPreferred: Bool) -> Entry {
+        if let cached = entries[slot], cached.isPretty == prettyPreferred, cached.data == data {
+            return cached
+        }
+
+        let formatted = JSONPrettyPrinter.displayBody(for: data)
+        let fullText: String
+        let shouldHighlight: Bool
+        if let formatted {
+            if formatted.isPrettyJSON && !prettyPreferred, let data, let raw = String(data: data, encoding: .utf8) {
+                fullText = raw
+                shouldHighlight = false
+            } else {
+                fullText = formatted.text
+                shouldHighlight = formatted.isPrettyJSON && prettyPreferred
+            }
+        } else {
+            fullText = ""
+            shouldHighlight = false
+        }
+
+        let entry = Entry(
+            data: data,
+            isPretty: prettyPreferred,
+            formatted: formatted,
+            fullText: fullText,
+            lines: formatted == nil ? [] : Self.makeLines(fullText, highlight: shouldHighlight)
+        )
+        entries[slot] = entry
+        return entry
+    }
+
+    private static func makeLines(_ text: String, highlight: Bool) -> [BodyLine] {
+        var result: [BodyLine] = []
+        var nextID = 0
+        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (lineIndex, rawLine) in rawLines.enumerated() {
+            var chunkStart = rawLine.startIndex
+            var isFirstChunk = true
+            repeat {
+                let chunkEnd = rawLine.index(chunkStart, offsetBy: maxChunkLength, limitedBy: rawLine.endIndex) ?? rawLine.endIndex
+                let plain = String(rawLine[chunkStart..<chunkEnd])
+                result.append(
+                    BodyLine(
+                        id: nextID,
+                        number: isFirstChunk ? lineIndex + 1 : nil,
+                        text: highlight ? JSONPrettyPrinter.highlightedJSON(plain) : AttributedString(plain),
+                        plain: plain
+                    )
+                )
+                nextID += 1
+                isFirstChunk = false
+                chunkStart = chunkEnd
+            } while chunkStart < rawLine.endIndex
+        }
+        return result
+    }
+}
+
+// MARK: - Transaction Detail Content
+
+private struct TransactionDetailContent: View, Equatable {
+    let transaction: NetworkTransaction
+    let ruleStore: RuleStore
+    let preferredScheme: ColorScheme?
+
+    nonisolated static func == (lhs: TransactionDetailContent, rhs: TransactionDetailContent) -> Bool {
+        lhs.transaction == rhs.transaction && lhs.preferredScheme == rhs.preferredScheme
+    }
+
+    @State private var renderCache = BodyRenderCache()
+    @State private var selectedTab: DetailTab = .overview
+    @State private var showPrettyJSON = true
+    @State private var isHeadersExpanded = false
+    @State private var isBodySearchVisible = false
+    @State private var bodySearchText = ""
+    @State private var copiedIndicator: String?
+    @State private var ruleSheet: DetailRuleSheet?
+
     private var curlString: String {
         CURLBuilder.build(
             from: transaction,
@@ -59,7 +161,7 @@ public struct TransactionDetailView: View {
         )
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(spacing: 0) {
             Picker("Section", selection: $selectedTab) {
                 ForEach(DetailTab.allCases) { tab in
@@ -90,6 +192,7 @@ public struct TransactionDetailView: View {
                 overviewContent
             case .request:
                 bodyAndHeadersContent(
+                    slot: "request",
                     headers: transaction.request.headers,
                     body: transaction.request.body,
                     emptyTitle: "No Request Body"
@@ -97,6 +200,7 @@ public struct TransactionDetailView: View {
             case .response:
                 if let response = transaction.response {
                     bodyAndHeadersContent(
+                        slot: "response",
                         headers: response.headers,
                         body: response.body,
                         emptyTitle: "No Response Body"
@@ -417,18 +521,23 @@ public struct TransactionDetailView: View {
     }
 
     private func bodyAndHeadersContent(
+        slot: String,
         headers: [String: String],
         body: Data?,
         emptyTitle: String
     ) -> some View {
-        let formatted = JSONPrettyPrinter.displayBody(for: body)
+        let rendered = renderCache.entry(slot: slot, data: body, prettyPreferred: showPrettyJSON)
         let sortedHeaders = headers.sorted { lhs, rhs in
             lhs.key.caseInsensitiveCompare(rhs.key) == .orderedAscending
         }
+        let trimmedSearch = bodySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visibleLines = trimmedSearch.isEmpty
+            ? rendered.lines
+            : rendered.lines.filter { $0.plain.range(of: trimmedSearch, options: .caseInsensitive) != nil }
 
         return List {
             if !sortedHeaders.isEmpty {
-                if formatted != nil {
+                if rendered.formatted != nil {
                     Section {
                         DisclosureGroup("Headers (\(sortedHeaders.count))", isExpanded: $isHeadersExpanded) {
                             ForEach(sortedHeaders, id: \.key) { key, value in
@@ -446,101 +555,17 @@ public struct TransactionDetailView: View {
             }
 
             Section {
-                if let formatted {
-                    let fullText = displayBodyText(for: body, formatted: formatted)
-                    let trimmedSearch = bodySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let filteredResult = filterBodyLines(in: fullText, query: trimmedSearch)
+                if let formatted = rendered.formatted {
+                    bodyToolbar(
+                        formatted: formatted,
+                        fullText: rendered.fullText,
+                        trimmedSearch: trimmedSearch,
+                        matchCount: visibleLines.count
+                    )
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            if formatted.isPrettyJSON {
-                                Toggle("Pretty", isOn: $showPrettyJSON)
-                                    .font(.caption)
-                                    .fixedSize()
-                            }
-
-                            Spacer()
-
-                            Button {
-                                if isBodySearchVisible {
-                                    bodySearchText = ""
-                                }
-                                isBodySearchVisible.toggle()
-                            } label: {
-                                Image(systemName: isBodySearchVisible ? "magnifyingglass.circle.fill" : "magnifyingglass")
-                                    .font(.subheadline)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(.accentColor)
-
-                            Button {
-                                copyToClipboard(fullText, label: "Body copied")
-                            } label: {
-                                Label("Copy", systemImage: "doc.on.doc")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(.accentColor)
-                        }
-
-                        if isBodySearchVisible {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                TextField("Search in body", text: $bodySearchText)
-                                    .font(.caption)
-                                    .disableAutocorrection(true)
-                                    #if os(iOS)
-                                    .textInputAutocapitalization(.never)
-                                    #endif
-                                if !bodySearchText.isEmpty {
-                                    Button {
-                                        bodySearchText = ""
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.secondary.opacity(0.12))
-                            .cornerRadius(8)
-                        }
-
-                        if !trimmedSearch.isEmpty {
-                            Text(filteredResult.matchCount == 0 ? "No matching lines" : "\(filteredResult.matchCount) matching lines")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(filteredResult.matchCount == 0 ? .red : .accentColor)
-                        }
-
-                        if formatted.isTruncated {
-                            Text("Body preview is truncated due to size limit.")
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-
-                        ScrollView(.horizontal, showsIndicators: true) {
-                            if formatted.isPrettyJSON && showPrettyJSON && trimmedSearch.isEmpty {
-                                Text(JSONPrettyPrinter.highlightedJSON(fullText))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                Text(trimmedSearch.isEmpty ? fullText : filteredResult.text)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .padding(12)
-                        .background(Color.secondary.opacity(0.08))
-                        .cornerRadius(10)
+                    ForEach(visibleLines) { line in
+                        bodyLineRow(line)
                     }
-                    .padding(.vertical, 4)
                 } else {
                     Text(emptyTitle)
                         .font(.subheadline)
@@ -555,14 +580,100 @@ public struct TransactionDetailView: View {
         #endif
     }
 
-    private func filterBodyLines(in text: String, query: String) -> (text: String, matchCount: Int) {
-        guard !query.isEmpty else {
-            return (text, 0)
+    private func bodyToolbar(
+        formatted: JSONPrettyPrinter.FormattedBody,
+        fullText: String,
+        trimmedSearch: String,
+        matchCount: Int
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                if formatted.isPrettyJSON {
+                    Toggle("Pretty", isOn: $showPrettyJSON)
+                        .font(.caption)
+                        .fixedSize()
+                }
+
+                Spacer()
+
+                Button {
+                    if isBodySearchVisible {
+                        bodySearchText = ""
+                    }
+                    isBodySearchVisible.toggle()
+                } label: {
+                    Image(systemName: isBodySearchVisible ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+
+                Button {
+                    copyToClipboard(fullText, label: "Body copied")
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+            }
+
+            if isBodySearchVisible {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    TextField("Search in body", text: $bodySearchText)
+                        .font(.caption)
+                        .disableAutocorrection(true)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    if !bodySearchText.isEmpty {
+                        Button {
+                            bodySearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.secondary.opacity(0.12))
+                .cornerRadius(8)
+            }
+
+            if !trimmedSearch.isEmpty {
+                Text(matchCount == 0 ? "No matching lines" : "\(matchCount) matching lines")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(matchCount == 0 ? .red : .accentColor)
+            }
+
+            if formatted.isTruncated {
+                Text("Body preview is truncated due to size limit.")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
         }
-        let matches = text
-            .components(separatedBy: .newlines)
-            .filter { $0.range(of: query, options: .caseInsensitive) != nil }
-        return (matches.joined(separator: "\n"), matches.count)
+        .padding(.vertical, 4)
+    }
+
+    private func bodyLineRow(_ line: BodyLine) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(line.number.map(String.init) ?? "")
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundColor(.secondary.opacity(0.7))
+                .frame(minWidth: 28, alignment: .trailing)
+            Text(line.text)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 12))
+        .listRowSeparator(.hidden)
     }
 
     private func summaryPill(title: String, color: Color) -> some View {
@@ -645,13 +756,6 @@ public struct TransactionDetailView: View {
         default:
             return .secondary
         }
-    }
-
-    private func displayBodyText(for rawData: Data?, formatted: JSONPrettyPrinter.FormattedBody) -> String {
-        if formatted.isPrettyJSON && !showPrettyJSON, let rawData, let rawText = String(data: rawData, encoding: .utf8) {
-            return rawText
-        }
-        return formatted.text
     }
 
     private func copyToClipboard(_ text: String, label: String) {

@@ -60,69 +60,79 @@ public enum JSONPrettyPrinter {
         )
     }
 
+    private enum Palette {
+        static let key = Color("JSONKey", bundle: .module)
+        static let string = Color("JSONString", bundle: .module)
+        static let number = Color("JSONNumber", bundle: .module)
+        static let keyword = Color("JSONKeyword", bundle: .module)
+        static let punctuation = Color("JSONPunctuation", bundle: .module)
+    }
+
+    public static let highlightLimit = 262_144
+
+    public static func highlightedJSONLines(_ text: String) -> [AttributedString] {
+        guard text.utf8.count <= highlightLimit else {
+            return text.split(separator: "\n", omittingEmptySubsequences: false).map { AttributedString(String($0)) }
+        }
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { highlightedJSON(String($0)) }
+    }
+
     public static func highlightedJSON(_ text: String) -> AttributedString {
-        guard text.utf8.count <= 65_536 else {
+        guard text.utf8.count <= highlightLimit else {
             return AttributedString(text)
         }
 
-        let keyColor = Color("JSONKey", bundle: .module)
-        let stringColor = Color("JSONString", bundle: .module)
-        let numberColor = Color("JSONNumber", bundle: .module)
-        let keywordColor = Color("JSONKeyword", bundle: .module)
-        let punctuationColor = Color("JSONPunctuation", bundle: .module)
+        let scalars = text.unicodeScalars
+        var result = AttributedString()
+        var plainStart = scalars.startIndex
+        var index = scalars.startIndex
 
-        var attributed = AttributedString(text)
-        let scalars = Array(text.unicodeScalars)
-        let count = scalars.count
-        var index = 0
-
-        func makeRange(start: Int, end: Int) -> Range<AttributedString.Index>? {
-            let startStringIndex = text.unicodeScalars.index(text.unicodeScalars.startIndex, offsetBy: start)
-            let endStringIndex = text.unicodeScalars.index(text.unicodeScalars.startIndex, offsetBy: end)
-            guard
-                let attrStart = AttributedString.Index(startStringIndex, within: attributed),
-                let attrEnd = AttributedString.Index(endStringIndex, within: attributed)
-            else {
-                return nil
+        func flushPlain(upTo end: String.UnicodeScalarView.Index) {
+            if plainStart < end {
+                result.append(AttributedString(String(scalars[plainStart..<end])))
             }
-            return attrStart..<attrEnd
         }
 
-        while index < count {
+        func emit(_ range: Range<String.UnicodeScalarView.Index>, color: Color) {
+            flushPlain(upTo: range.lowerBound)
+            var segment = AttributedString(String(scalars[range]))
+            segment.foregroundColor = color
+            result.append(segment)
+            plainStart = range.upperBound
+        }
+
+        while index < scalars.endIndex {
             let scalar = scalars[index]
 
             if scalar == "\"" {
                 let tokenStart = index
-                index += 1
+                index = scalars.index(after: index)
                 var escaped = false
-                while index < count {
+                while index < scalars.endIndex {
                     let current = scalars[index]
+                    index = scalars.index(after: index)
                     if escaped {
                         escaped = false
                     } else if current == "\\" {
                         escaped = true
                     } else if current == "\"" {
-                        index += 1
                         break
                     }
-                    index += 1
                 }
 
                 var lookahead = index
-                while lookahead < count && CharacterSet.whitespacesAndNewlines.contains(scalars[lookahead]) {
-                    lookahead += 1
+                while lookahead < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[lookahead]) {
+                    lookahead = scalars.index(after: lookahead)
                 }
-                let isKey = lookahead < count && scalars[lookahead] == ":"
-                if let range = makeRange(start: tokenStart, end: index) {
-                    attributed[range].foregroundColor = isKey ? keyColor : stringColor
-                }
+                let isKey = lookahead < scalars.endIndex && scalars[lookahead] == ":"
+                emit(tokenStart..<index, color: isKey ? Palette.key : Palette.string)
                 continue
             }
 
             if scalar == "-" || CharacterSet.decimalDigits.contains(scalar) {
                 let tokenStart = index
-                index += 1
-                while index < count {
+                index = scalars.index(after: index)
+                while index < scalars.endIndex {
                     let current = scalars[index]
                     if CharacterSet.decimalDigits.contains(current)
                         || current == "."
@@ -130,39 +140,38 @@ public enum JSONPrettyPrinter {
                         || current == "E"
                         || current == "+"
                         || current == "-" {
-                        index += 1
+                        index = scalars.index(after: index)
                     } else {
                         break
                     }
                 }
-                if let range = makeRange(start: tokenStart, end: index) {
-                    attributed[range].foregroundColor = numberColor
-                }
+                emit(tokenStart..<index, color: Palette.number)
                 continue
             }
 
             if CharacterSet.letters.contains(scalar) {
                 let tokenStart = index
-                while index < count && CharacterSet.letters.contains(scalars[index]) {
-                    index += 1
+                while index < scalars.endIndex && CharacterSet.letters.contains(scalars[index]) {
+                    index = scalars.index(after: index)
                 }
-                let word = String(String.UnicodeScalarView(scalars[tokenStart..<index]))
-                if word == "true" || word == "false" || word == "null",
-                   let range = makeRange(start: tokenStart, end: index) {
-                    attributed[range].foregroundColor = keywordColor
+                let word = String(scalars[tokenStart..<index])
+                if word == "true" || word == "false" || word == "null" {
+                    emit(tokenStart..<index, color: Palette.keyword)
                 }
                 continue
             }
 
             if scalar == "{" || scalar == "}" || scalar == "[" || scalar == "]" || scalar == ":" || scalar == "," {
-                if let range = makeRange(start: index, end: index + 1) {
-                    attributed[range].foregroundColor = punctuationColor
-                }
+                let next = scalars.index(after: index)
+                emit(index..<next, color: Palette.punctuation)
+                index = next
+                continue
             }
 
-            index += 1
+            index = scalars.index(after: index)
         }
 
-        return attributed
+        flushPlain(upTo: scalars.endIndex)
+        return result
     }
 }

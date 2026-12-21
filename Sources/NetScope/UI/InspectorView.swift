@@ -39,6 +39,8 @@ public struct InspectorView: View {
     @State private var activeRuleSheet: InspectorRuleSheet?
     @State private var toastMessage: String?
     @State private var isClearRulesConfirmationPresented = false
+    @State private var filteredTransactions: [NetworkTransaction] = []
+    @State private var endpointGroups: [EndpointGroup] = []
 
     public init(
         store: NetworkTransactionStore = NetScope.shared.store,
@@ -56,17 +58,15 @@ public struct InspectorView: View {
         appearanceRaw == InspectorAppearance.light.rawValue ? .light : .dark
     }
 
-    private var filteredTransactions: [NetworkTransaction] {
-        NetworkTransactionStore.filter(
-            store.transactions,
+    private func refreshFilteredTransactions(from source: [NetworkTransaction]) {
+        let filtered = NetworkTransactionStore.filter(
+            source,
             searchText: searchText,
             method: selectedMethod,
             status: selectedStatus
         )
-    }
-
-    private var endpointGroups: [EndpointGroup] {
-        EndpointNormalizer.group(filteredTransactions)
+        filteredTransactions = filtered
+        endpointGroups = EndpointNormalizer.group(filtered)
     }
 
     private var activeRulesCount: Int {
@@ -140,6 +140,18 @@ public struct InspectorView: View {
         .preferredColorScheme(currentScheme)
         .onAppear {
             onAppearanceChange?(currentScheme)
+        }
+        .onReceive(store.$transactions) { transactions in
+            refreshFilteredTransactions(from: transactions)
+        }
+        .onChange(of: searchText) { _ in
+            refreshFilteredTransactions(from: store.transactions)
+        }
+        .onChange(of: selectedMethod) { _ in
+            refreshFilteredTransactions(from: store.transactions)
+        }
+        .onChange(of: selectedStatus) { _ in
+            refreshFilteredTransactions(from: store.transactions)
         }
         .sheet(item: $activeRuleSheet) { sheet in
             RuleEditorView(
