@@ -197,7 +197,7 @@ public struct InspectorView: View {
                 emptyState
             } else {
                 List {
-                    Section("Requests (\(filteredTransactions.count))") {
+                    Section(header: requestsSummaryHeader) {
                         ForEach(filteredTransactions) { transaction in
                             NavigationLink {
                                 TransactionDetailView(
@@ -209,7 +209,7 @@ public struct InspectorView: View {
                             } label: {
                                 TransactionRowView(transaction: transaction)
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
                             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                 Button {
                                     let curl = CURLBuilder.build(
@@ -247,6 +247,7 @@ public struct InspectorView: View {
                 #endif
             }
         }
+        .background(NetScopeTheme.groupedBackground.ignoresSafeArea())
         .navigationTitle("Requests")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -280,7 +281,7 @@ public struct InspectorView: View {
                             } label: {
                                 endpointGroupRow(group)
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
                         }
                     }
                 }
@@ -289,6 +290,7 @@ public struct InspectorView: View {
                 #endif
             }
         }
+        .background(NetScopeTheme.groupedBackground.ignoresSafeArea())
         .navigationTitle("Endpoints")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -394,7 +396,9 @@ public struct InspectorView: View {
                 selectedStatus = .all
             }
             filterChip(
-                title: store.errorRequestCount > 0 ? "Errors (\(store.errorRequestCount))" : "Errors",
+                title: "Errors",
+                count: store.errorRequestCount,
+                countColor: .red,
                 isSelected: selectedStatus == .errors
             ) {
                 selectedStatus = selectedStatus == .errors ? .all : .errors
@@ -447,16 +451,15 @@ public struct InspectorView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.caption2.weight(.semibold))
+                    Image(systemName: hasGranularFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                        .font(.footnote.weight(.semibold))
                     Text("Filter")
-                        .font(.caption.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                 }
-                .foregroundColor(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(hasGranularFilter ? Color.primary.opacity(0.16) : Color.secondary.opacity(0.10))
-                .cornerRadius(8)
+                .foregroundColor(hasGranularFilter ? .accentColor : .primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.secondary.opacity(0.12)))
             }
         }
         .padding(.horizontal, 16)
@@ -465,19 +468,52 @@ public struct InspectorView: View {
 
     private func filterChip(
         title: String,
+        count: Int = 0,
+        countColor: Color = .secondary,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .regular))
-                .foregroundColor(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(isSelected ? Color.primary.opacity(0.14) : Color.secondary.opacity(0.08))
-                .cornerRadius(8)
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundColor(isSelected ? .white : countColor)
+                }
+            }
+            .foregroundColor(isSelected ? .white : .primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                Capsule().fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
+            )
+            .animation(.easeInOut(duration: 0.15), value: isSelected)
         }
         .buttonStyle(.plain)
+    }
+
+    private var requestsSummaryHeader: some View {
+        let items = filteredTransactions
+        let errorCount = items.reduce(0) { partial, transaction in
+            let isFailure = transaction.state == .failed || transaction.state == .blocked
+            let isErrorStatus = (transaction.response?.statusCode ?? 0) >= 400
+            return isFailure || isErrorStatus ? partial + 1 : partial
+        }
+        let durations = items.compactMap { $0.metrics.duration }
+        var parts = [items.count == 1 ? "1 request" : "\(items.count) requests"]
+        if errorCount > 0 {
+            parts.append(errorCount == 1 ? "1 error" : "\(errorCount) errors")
+        }
+        if !durations.isEmpty {
+            parts.append("avg \(TimingMetrics.format(durations.reduce(0, +) / Double(durations.count)))")
+        }
+        return Text(parts.joined(separator: " · "))
+            .font(.footnote)
+            .foregroundColor(.secondary)
+            .textCase(nil)
     }
 
     private func endpointGroupRow(_ group: EndpointGroup) -> some View {
@@ -573,7 +609,7 @@ private struct EndpointGroupTransactionsView: View {
                     } label: {
                         TransactionRowView(transaction: transaction)
                     }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
                 }
             }
         }

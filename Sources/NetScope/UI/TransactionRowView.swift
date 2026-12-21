@@ -4,70 +4,71 @@ import SwiftUI
 
 public struct TransactionRowView: View {
     public let transaction: NetworkTransaction
-    @ScaledMetric(relativeTo: .caption2) private var statusColumnWidth: CGFloat = 40
+    @ScaledMetric(relativeTo: .footnote) private var statusBadgeWidth: CGFloat = 48
+    @ScaledMetric(relativeTo: .footnote) private var statusBadgeHeight: CGFloat = 34
 
     public init(transaction: NetworkTransaction) {
         self.transaction = transaction
     }
 
     public var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            statusColumn
-                .frame(minWidth: statusColumnWidth)
+        HStack(alignment: .center, spacing: 12) {
+            statusBadge
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(transaction.request.path)
-                        .font(.footnote.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    Spacer(minLength: 4)
-
                     if transaction.isMocked {
-                        miniTag(title: "MOCK")
+                        tag(title: "MOCK", color: .purple)
                     } else if transaction.isModified {
-                        miniTag(title: "MOD")
+                        tag(title: "MOD", color: .indigo)
                     }
                 }
 
                 HStack(spacing: 6) {
                     Text(transaction.request.method)
-                        .font(.caption2.weight(.bold))
+                        .font(.caption.weight(.bold))
                         .foregroundColor(NetScopeTheme.methodColor(transaction.request.method))
 
                     if !transaction.request.host.isEmpty {
                         Text(transaction.request.host)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
-                            .layoutPriority(-1)
+                            .truncationMode(.tail)
                     }
-
-                    if let formattedDuration = transaction.metrics.formattedDuration {
-                        Text("·")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        Text(formattedDuration)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Text(formattedTime)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .monospacedDigit()
                 }
             }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(transaction.metrics.formattedDuration ?? "—")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(durationColor)
+                    .monospacedDigit()
+                Text(formattedTime)
+                    .font(.caption2)
+                    .foregroundColor(.secondary.opacity(0.7))
+                    .monospacedDigit()
+            }
+            .fixedSize()
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityDescription)
+    }
+
+    private var durationColor: Color {
+        guard let duration = transaction.metrics.duration else {
+            return .secondary
+        }
+        return duration >= 1 ? .orange : .secondary
     }
 
     private var accessibilityDescription: String {
@@ -94,44 +95,46 @@ public struct TransactionRowView: View {
     }
 
     @ViewBuilder
-    private var statusColumn: some View {
-        switch transaction.state {
-        case .pending:
-            ProgressView()
-                .controlSize(.mini)
-                .frame(minWidth: statusColumnWidth, minHeight: 22)
-        case .blocked:
-            statusPill(title: "BLK")
-        case .failed:
-            statusPill(title: transaction.didTimeout ? "TMO" : "ERR")
-        case .completed:
-            if let statusCode = transaction.response?.statusCode, statusCode > 0 {
-                statusPill(title: "\(statusCode)")
-            } else {
-                statusPill(title: "OK")
+    private var statusBadge: some View {
+        let color = NetScopeTheme.statusColor(for: transaction)
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(color.opacity(0.14))
+            switch transaction.state {
+            case .pending:
+                ProgressView()
+                    .controlSize(.small)
+            case .blocked:
+                badgeText("BLK", color: color)
+            case .failed:
+                badgeText(transaction.didTimeout ? "TMO" : "ERR", color: color)
+            case .completed:
+                if let statusCode = transaction.response?.statusCode, statusCode > 0 {
+                    badgeText("\(statusCode)", color: color)
+                } else {
+                    badgeText("OK", color: color)
+                }
             }
         }
+        .frame(width: statusBadgeWidth, height: statusBadgeHeight)
     }
 
-    private func statusPill(title: String) -> some View {
-        NetScopePill(
-            title: title,
-            color: NetScopeTheme.statusColor(for: transaction),
-            font: .caption2.weight(.semibold),
-            minWidth: statusColumnWidth
-        )
-    }
-
-    private func miniTag(title: String) -> some View {
+    private func badgeText(_ title: String, color: Color) -> some View {
         Text(title)
-            .font(.caption2.weight(.medium))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(Color.secondary.opacity(0.35), lineWidth: 0.5)
-            )
+            .font(.system(.footnote, design: .rounded).weight(.bold))
+            .foregroundColor(color)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+    }
+
+    private func tag(title: String, color: Color) -> some View {
+        Text(title)
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .foregroundColor(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.15)))
     }
 
     private var formattedTime: String {

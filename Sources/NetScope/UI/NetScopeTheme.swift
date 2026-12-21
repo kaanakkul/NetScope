@@ -34,6 +34,14 @@ enum NetScopeTheme {
         }
     }
 
+    static var groupedBackground: Color {
+        #if canImport(UIKit)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
+
     static func methodColor(_ method: String) -> Color {
         switch method.uppercased() {
         case "GET":
