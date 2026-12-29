@@ -17,11 +17,12 @@ public struct TransactionRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(transaction.request.path)
+                    Text(transaction.request.path.wrappablePath)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
-                        .lineLimit(1)
+                        .lineLimit(NetScopeTheme.pathLineLimit)
                         .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if transaction.isMocked {
                         tag(title: "MOCK", color: .purple)
@@ -42,22 +43,21 @@ public struct TransactionRowView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        Text(transaction.metrics.formattedDuration ?? "—")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(durationColor)
+                        Text(formattedTime)
+                            .font(.caption2)
+                            .foregroundColor(.secondary.opacity(0.7))
+                    }
+                    .monospacedDigit()
+                    .fixedSize()
                 }
             }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(transaction.metrics.formattedDuration ?? "—")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(durationColor)
-                    .monospacedDigit()
-                Text(formattedTime)
-                    .font(.caption2)
-                    .foregroundColor(.secondary.opacity(0.7))
-                    .monospacedDigit()
-            }
-            .fixedSize()
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)

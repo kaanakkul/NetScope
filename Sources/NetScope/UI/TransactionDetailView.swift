@@ -588,6 +588,11 @@ private struct TransactionDetailContent: View, Equatable {
             : rendered.lines.filter { $0.plain.range(of: trimmedSearch, options: .caseInsensitive) != nil }.map(\.id)
         let activeMatchID = matchIDs.isEmpty ? nil : matchIDs[min(currentMatchIndex, matchIDs.count - 1)]
 
+        let tailLines = Array(rendered.lines.suffix(NetScopeTheme.bodyTailLineCount))
+        let scrollTarget: (Int) -> Int = { matchID in
+            tailLines.contains { $0.id == matchID } ? tailLines.first?.id ?? matchID : matchID
+        }
+
         return ScrollViewReader { proxy in
             List {
                 if !sortedHeaders.isEmpty {
@@ -617,9 +622,21 @@ private struct TransactionDetailContent: View, Equatable {
                             matchIDs: matchIDs
                         )
 
-                        ForEach(rendered.lines) { line in
+                        ForEach(rendered.lines.dropLast(NetScopeTheme.bodyTailLineCount)) { line in
                             bodyLineRow(line, query: trimmedSearch, isActiveMatch: line.id == activeMatchID)
+                                .bodyRowStyle()
+                                .id(line.id)
                         }
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(tailLines) { line in
+                                bodyLineRow(line, query: trimmedSearch, isActiveMatch: line.id == activeMatchID)
+                            }
+                        }
+                        .padding(.bottom, 12)
+                        .frame(minHeight: NetScopeTheme.cardCornerRowHeight, alignment: .top)
+                        .bodyRowStyle()
+                        .id(tailLines.first?.id)
                     } else {
                         Text(emptyTitle)
                             .font(.subheadline)
@@ -637,7 +654,7 @@ private struct TransactionDetailContent: View, Equatable {
                 if isBodySearchVisible && rendered.formatted != nil {
                     bodySearchBar(trimmedSearch: trimmedSearch, matchIDs: matchIDs) { matchID in
                         withAnimation {
-                            proxy.scrollTo(matchID, anchor: .center)
+                            proxy.scrollTo(scrollTarget(matchID), anchor: .center)
                         }
                     }
                 }
@@ -645,7 +662,7 @@ private struct TransactionDetailContent: View, Equatable {
             .onChange(of: trimmedSearch) { _ in
                 currentMatchIndex = 0
                 if let first = matchIDs.first {
-                    proxy.scrollTo(first, anchor: .center)
+                    proxy.scrollTo(scrollTarget(first), anchor: .center)
                 }
             }
         }
@@ -785,9 +802,6 @@ private struct TransactionDetailContent: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 1)
-        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 12))
-        .listRowSeparator(.hidden)
-        .id(line.id)
     }
 
     private func highlightMatches(in text: AttributedString, query: String, isActive: Bool) -> AttributedString {
@@ -853,5 +867,14 @@ private struct TransactionDetailContent: View, Equatable {
 
     private func showToast(_ label: String) {
         copiedIndicator = label
+    }
+}
+
+// MARK: - Body Row Style
+
+private extension View {
+    func bodyRowStyle() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 12))
+            .listRowSeparator(.hidden)
     }
 }

@@ -8,6 +8,10 @@ import AppKit
 // MARK: - Theme
 
 enum NetScopeTheme {
+    static let pathLineLimit = 6
+    static let bodyTailLineCount = 3
+    static let cardCornerRowHeight: CGFloat = 54
+
     static func statusColor(for category: StatusCategory?) -> Color {
         switch category {
         case .informational, .redirection:
@@ -55,6 +59,14 @@ enum NetScopeTheme {
         default:
             return .secondary
         }
+    }
+}
+
+// MARK: - Path Wrapping
+
+extension String {
+    var wrappablePath: String {
+        replacingOccurrences(of: "([/_-])", with: "$1\u{200B}", options: .regularExpression)
     }
 }
 

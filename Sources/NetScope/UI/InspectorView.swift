@@ -519,11 +519,12 @@ public struct InspectorView: View {
     private func endpointGroupRow(_ group: EndpointGroup) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text(group.normalizedPath)
+                Text(group.normalizedPath.wrappablePath)
                     .font(.footnote.weight(.medium))
                     .foregroundColor(.primary)
-                    .lineLimit(1)
+                    .lineLimit(NetScopeTheme.pathLineLimit)
                     .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Spacer()
 
